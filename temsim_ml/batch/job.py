@@ -69,6 +69,17 @@ STEP_TYPES: Dict[str, Dict[str, Any]] = {
         ("repulsion", "Abstoßung", "float", 10.0, (0.0, 1000.0, 1.0, 2)),
         ("repulsion_A", "Abstoßung ab (Å)", "float", 1.42, (0.0, 10.0, 0.05, 2)),
     ]},
+    "nitrogen": {"label": "Stickstoff-Validierung", "params": [
+        ("model", "ML-Modell", "model", "", "leer: das neueste globale Modell"),
+        ("threshold", "ML-Schwelle", "float", 0.3, (0.0, 1.0, 0.05, 2)),
+        ("radius_A", "Radius um N (Å)", "float", 5.0, (1.0, 30.0, 0.5, 1)),
+        ("neighbour_A", "C-Nachbarn bis (Å)", "float", 3.0, (0.5, 20.0, 0.25, 2)),
+        ("reference_nm", "C-Referenz (nm)", "float", 2.0, (0.3, 20.0, 0.1, 1)),
+        ("max_steps", "max. Schritte", "int", 1500, (1, 1_000_000, 100)),
+        ("patience", "Konvergenz: Fenster (Schritte, 0 = aus)", "int", 200, (0, 1_000_000, 50)),
+        ("lr_intensities", "LR Intensitäten", "float", 1e-2, (0.0, 1.0, 1e-3, 5)),
+        ("exponent", "Exponent n für (Z/6)^n", "float", 1.7, (0.5, 3.0, 0.1, 2)),
+    ]},
     "seeding": {"label": "Seeding", "params": [
         ("trials", "Versuche", "int", 2000, (1, 10_000_000, 100)),
         ("tune_every", "Optik nachführen alle (Versuche, 0 = nie)", "int", 0, (0, 1_000_000, 50)),
@@ -119,6 +130,8 @@ def step_title(step: Dict[str, Any]) -> str:
         return f"{label}: {', '.join(parts)}, ≤{p.get('max_steps')} Schritte"
     if kind == "seeding":
         return f"{label}: {p.get('trials')} Versuche"
+    if kind == "nitrogen":
+        return f"{label}: R {p.get('radius_A')} Å, Ref. {p.get('reference_nm')} nm, ≤{p.get('max_steps')} Schritte"
     return label
 
 
@@ -126,7 +139,6 @@ def step_title(step: Dict[str, Any]) -> str:
 # inputs
 # ---------------------------------------------------------------------------
 
-TARGET_NAMES = ("target.tif", "target.tiff", "target.npy")
 I_TARGET_NAMES = ("i_target.tif", "i_target.tiff", "i_target.npy")
 INIT_NAMES = ("init.json", "init_random.json")
 
@@ -140,27 +152,30 @@ def _first(folder: str, names) -> str:
 
 
 def folder_input(folder: str) -> Dict[str, Any]:
-    """An input from a data folder in the usual layout."""
+    """An input from a data folder (``target``/``i_target`` or ``GAUSS_<name>``/``<name>``, mask, init, ``.roi``)."""
 
-    from temsim.data.dataset import find_masks
+    from temsim.data.dataset import find_masks, find_second, find_target
+    from temsim.data.roi import find_roi
     folder = os.path.abspath(folder)
-    target = _first(folder, TARGET_NAMES)
+    target = find_target(folder)
     if not target:
-        raise JobError(f"{folder}: kein target.tif/.npy")
+        raise JobError(f"{folder}: kein target.tif/.npy und kein eindeutiges GAUSS_*.tif")
     masks = find_masks(folder)
-    return new_input(os.path.basename(folder.rstrip("/")), target, _first(folder, I_TARGET_NAMES),
-                     masks[0] if masks else "", _first(folder, INIT_NAMES), kind="folder", folder=folder)
+    return new_input(os.path.basename(folder.rstrip("/")), target, find_second(folder, target) or "",
+                     masks[0] if masks else "", _first(folder, INIT_NAMES), kind="folder", folder=folder,
+                     roi=find_roi(folder))
 
 
-def file_input(target: str, i_target: str, mask: str = "") -> Dict[str, Any]:
+def file_input(target: str, i_target: str, mask: str = "", roi: str = "") -> Dict[str, Any]:
     name = os.path.splitext(os.path.basename(target))[0]
     return new_input(name, os.path.abspath(target), os.path.abspath(i_target) if i_target else "",
-                     os.path.abspath(mask) if mask else "", "", kind="files")
+                     os.path.abspath(mask) if mask else "", "", kind="files", roi=os.path.abspath(roi) if roi else "")
 
 
-def new_input(name, target, i_target, mask, init, kind="files", folder="") -> Dict[str, Any]:
+def new_input(name, target, i_target, mask, init, kind="files", folder="", roi="") -> Dict[str, Any]:
     entry = {"name": name, "kind": kind, "folder": folder, "target": target, "i_target": i_target, "mask": mask,
-             "init": init, "pixel_size_nm": None, "voltage_kV": None, "mode": None, "warm_start": "optics"}
+             "init": init, "roi": roi, "pixel_size_nm": None, "voltage_kV": None, "mode": None,
+             "warm_start": "optics"}
     entry["frames"] = image_frames(target)
     return entry
 
@@ -233,7 +248,8 @@ def check_job(job: Dict[str, Any]) -> List[str]:
     names = [e["name"] for e in job.get("inputs", [])]
     if len(set(names)) != len(names):
         problems.append("Eingaben haben doppelte Namen")
-    needs_second = any(s["kind"] == "ml" for s in job.get("pipeline", []))
+    needs_second = any(s["kind"] in ("ml", "nitrogen") for s in job.get("pipeline", []))
+    needs_roi = any(s["kind"] == "nitrogen" for s in job.get("pipeline", []))
     for e in job.get("inputs", []):
         if not os.path.exists(e["target"]):
             problems.append(f"{e['name']}: target fehlt ({e['target']})")
@@ -245,6 +261,8 @@ def check_job(job: Dict[str, Any]) -> List[str]:
                 n = image_frames(e["i_target"])
                 if n not in (1, e["frames"]):
                     problems.append(f"{e['name']}: i_target hat {n} Frames, target {e['frames']}")
+        if needs_roi and (not e.get("roi") or not os.path.exists(e["roi"])):
+            problems.append(f"{e['name']}: keine .roi mit Stickstoff-Marken")
         try:
             read_init(e, job.get("template", {}))
         except (JobError, OSError, ValueError) as exc:
@@ -387,3 +405,7 @@ def tail(path: str, lines: int = 200) -> Tuple[str, int]:
     except OSError:
         return "", 0
     return "\n".join(text.splitlines()[-lines:]), size
+
+
+def nitrogen_pipeline() -> List[Dict[str, Any]]:
+    return [make_step("nitrogen")]

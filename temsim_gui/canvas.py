@@ -70,6 +70,11 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.detected_new = np.zeros(0, dtype=bool)
         self.unconfirmed = np.zeros((0, 2))
         self._detection_artists: list = []
+        #: nitrogen validation: the marks (row, col) and the carbon reference ``(row0, row1, col0, col1)``
+        self.show_nitrogen = True
+        self.nitrogen_marks = np.zeros((0, 2))
+        self.nitrogen_reference = None
+        self._nitrogen_artists: list = []
         #: which target the target tile shows: ``"target"`` or ``"i_target"`` (if the frame has one)
         self.target_choice = "target"
 
@@ -248,6 +253,7 @@ class PlotCanvas(FigureCanvasQTAgg):
             ax.legend(fontsize="x-small")
 
         self._quivers, self._minima_artists, self._detection_artists = [], [], []
+        self._nitrogen_artists = []
         self._window_artists = []
         self._draw_work_window()
         if self.frame is not None:
@@ -423,6 +429,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         self._refresh_compare()
         self._refresh_minima()
         self._refresh_detections()
+        self._refresh_nitrogen()
         self._refresh_zoom_hist()
         if self.target_scatter is not None and len(self.target_scatter.get_offsets()):
             self.target_scatter.set_sizes(np.full(len(self.target_scatter.get_offsets()),
@@ -575,6 +582,34 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.unconfirmed = (np.zeros((0, 2)) if unconfirmed is None
                             else np.asarray(unconfirmed, dtype=float).reshape(-1, 2))
         self._refresh_detections()
+        self.draw_idle()
+
+    # ------------------------------------------------------------------ nitrogen validation
+    def _refresh_nitrogen(self) -> None:
+        self._drop(self._nitrogen_artists)
+        if not self.show_nitrogen:
+            return
+        for key in self.overlay_keys():
+            ax = self.axes_by_key.get(key)
+            if ax is None:
+                continue
+            if len(self.nitrogen_marks):
+                seen = overlays.inside(self.nitrogen_marks, ax.get_xlim(), ax.get_ylim())
+                points = self.nitrogen_marks[seen]
+                if len(points):
+                    self._nitrogen_artists.append(ax.scatter(
+                        points[:, 1], points[:, 0], marker="o", facecolors="none", edgecolors="magenta",
+                        s=self._marker_size(ax) * 7, linewidths=1.3, zorder=8))
+            if self.nitrogen_reference is not None:
+                r0, r1, c0, c1 = self.nitrogen_reference
+                self._nitrogen_artists.append(ax.add_patch(Rectangle(
+                    (c0 - 0.5, r0 - 0.5), c1 - c0, r1 - r0, fill=False, edgecolor="lime", linestyle="--",
+                    linewidth=1.3, zorder=8)))
+
+    def set_nitrogen(self, marks=None, reference=None) -> None:
+        self.nitrogen_marks = np.zeros((0, 2)) if marks is None else np.asarray(marks, dtype=float).reshape(-1, 2)
+        self.nitrogen_reference = None if reference is None else tuple(int(v) for v in reference)
+        self._refresh_nitrogen()
         self.draw_idle()
 
     # ------------------------------------------------------------------ work window

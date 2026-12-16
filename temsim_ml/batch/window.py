@@ -52,7 +52,7 @@ class FilesDialog(QtWidgets.QDialog):
         form = QtWidgets.QFormLayout(self)
         self.edits = {}
         for key, label in (("target", "target (Bild oder Stack)"), ("i_target", "i_target"),
-                           ("mask", "Maske (optional)")):
+                           ("mask", "Maske (optional)"), ("roi", "N-Marken .roi (optional)")):
             edit = QtWidgets.QLineEdit()
             button = QtWidgets.QPushButton("…")
             button.setFixedWidth(30)
@@ -69,8 +69,8 @@ class FilesDialog(QtWidgets.QDialog):
 
     def _choose(self, key: str) -> None:
         current = self.edits["target"].text() or self.start
-        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, key, os.path.dirname(current) if current else "",
-                                                        "Bilder (*.tif *.tiff *.npy)")
+        kinds = "ImageJ-Auswahl (*.roi *.zip)" if key == "roi" else "Bilder (*.tif *.tiff *.npy)"
+        path, _ = QtWidgets.QFileDialog.getOpenFileName(self, key, os.path.dirname(current) if current else "", kinds)
         if path:
             self.edits[key].setText(path)
             if key == "target" and not self.edits["i_target"].text():
@@ -81,7 +81,7 @@ class FilesDialog(QtWidgets.QDialog):
                         break
 
     def values(self):
-        return tuple(self.edits[k].text().strip() for k in ("target", "i_target", "mask"))
+        return tuple(self.edits[k].text().strip() for k in ("target", "i_target", "mask", "roi"))
 
 
 class BatchWindow(QtWidgets.QMainWindow):
@@ -259,9 +259,9 @@ class BatchWindow(QtWidgets.QMainWindow):
         dialog = FilesDialog(self, self.inputs[-1]["target"] if self.inputs else "")
         if not dialog.exec():
             return
-        target, second, mask = dialog.values()
+        target, second, mask, roi = dialog.values()
         try:
-            self.add_input(jobs.file_input(target, second, mask))
+            self.add_input(jobs.file_input(target, second, mask, roi))
         except (jobs.JobError, OSError, ValueError) as exc:
             QtWidgets.QMessageBox.warning(self, "Eingaben", str(exc))
 
@@ -293,7 +293,7 @@ class BatchWindow(QtWidgets.QMainWindow):
                 item = QtWidgets.QTableWidgetItem(text)
                 if c in (1, 4, 5):
                     item.setFlags(item.flags() & ~QtCore.Qt.ItemIsEditable)
-                item.setToolTip("\n".join(f"{k}: {e.get(k) or '—'}" for k in ("target", "i_target", "mask", "init")))
+                item.setToolTip("\n".join(f"{k}: {e.get(k) or '—'}" for k in ("target", "i_target", "mask", "init", "roi")))
                 self.table.setItem(r, c, item)
             if stack:
                 combo = QtWidgets.QComboBox()

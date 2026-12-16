@@ -53,7 +53,8 @@ from .canvas import PlotCanvas
 from .connection import Connection
 from .frame_model import FrameModel
 from .open_dialog import OpenDialog
-from .panels import INSERT, TRAINING, ConnectionPanel, ControlPanel, DetectionPanel, InsertPanel, StrainPanel
+from .panels import (INSERT, NITROGEN, TRAINING, ConnectionPanel, ControlPanel, DetectionPanel, InsertPanel,
+                     NitrogenPanel, StrainPanel)
 from .widgets import set_quietly
 from .train_editor import TrainEditor
 from .values_editor import ValuesEditor
@@ -75,7 +76,8 @@ class Controller(QtCore.QObject):
 
     def __init__(self, connection: Connection, canvas: PlotCanvas, control: ControlPanel, insert: InsertPanel,
                  strain: StrainPanel, values: ValuesEditor, train: TrainEditor,
-                 parent: Optional[QtCore.QObject] = None, detection: Optional[DetectionPanel] = None):
+                 parent: Optional[QtCore.QObject] = None, detection: Optional[DetectionPanel] = None,
+                 nitrogen: Optional[NitrogenPanel] = None):
         super().__init__(parent)
         self.connection, self.canvas, self.control = connection, canvas, control
         self.insert, self.strain = insert, strain
@@ -83,6 +85,9 @@ class Controller(QtCore.QObject):
         self.values, self.train = values, train
         self.detection = detection if detection is not None else DetectionPanel()
         self._detections_pending = False
+        self.nitrogen = nitrogen if nitrogen is not None else NitrogenPanel()
+        self._histogram = None
+        self._nitrogen_result = ({}, {})
         self._processes: set = set()                  # running ML tools (temsim_ml), kept alive here
         self.info: Dict[str, Any] = {}
         self.experiment: Optional[Experiment] = None
@@ -148,6 +153,16 @@ class Controller(QtCore.QObject):
         d.tolerance.valueChanged.connect(lambda _=None: self.request_detections())
         self.insert.insert_detected_btn.clicked.connect(self.insert_detected)
 
+        n = self.nitrogen
+        n.roi_btn.clicked.connect(self.choose_roi)
+        n.load_btn.clicked.connect(self.load_nitrogen)
+        n.suggest_btn.clicked.connect(lambda: self.nitrogen_reference(None))
+        n.zoom_btn.clicked.connect(self.nitrogen_reference_from_zoom)
+        n.start_btn.clicked.connect(self.start_nitrogen)
+        n.focus_btn.clicked.connect(lambda: self.send(lambda: self.client.nitrogen_focus(False), self.on_nitrogen))
+        n.histogram_btn.clicked.connect(self.show_histogram)
+        n.show_marks.toggled.connect(self.on_show_nitrogen)
+
         m = self.minima
         m.show_check.toggled.connect(self.on_show_minima)
         m.threshold.valueChanged.connect(self._later)
@@ -202,6 +217,7 @@ class Controller(QtCore.QObject):
         self.insert.show_values(config)
         self.detection.set_available(bool(info.get("i_target")), self.state == "idle")
         self.request_collection()
+        self.request_nitrogen()
         if experiment is None:
             return
         self.seeding.set_stem(info.get("mode") == "stem_haadf")
@@ -225,13 +241,18 @@ class Controller(QtCore.QObject):
         self.control.set_state(self.state, self.job_kind, open_=bool(data.get("open", True)))
         self.insert.propeller_btn.setEnabled(self.state == "idle" and bool(data.get("open", True)))
         self.detection.set_available(bool(self.info.get("i_target")), self.state == "idle")
-        if self.job_kind in ("seeding", "propeller"):
+        self.nitrogen.start_btn.setEnabled(self.state == "idle" and bool(data.get("open", True)))
+        if self.job_kind == "nitrogen":
+            self.control.set_mode(NITROGEN)
+        elif self.job_kind in ("seeding", "propeller"):
             self.control.set_mode(INSERT)
         elif self.job_kind == "training":
             self.control.set_mode(TRAINING)
         if previous != "idle" and self.state == "idle":
             self.render()
             self.request_values()
+            if previous_kind == "nitrogen":
+                self.request_nitrogen(show=True)
         if not self.info.get("open") and data.get("open"):
             self.refresh_model()
 
@@ -578,6 +599,82 @@ class Controller(QtCore.QObject):
                         f"{report['atoms']} Atome")
             self.render()
         self.send(lambda: self.client.insert_detected(**options), done)
+
+    # ------------------------------------------------------------------ nitrogen validation
+    def choose_roi(self) -> None:
+        if self.remote:
+            text, ok = QtWidgets.QInputDialog.getText(self.canvas, "Marken (.roi)", "Pfad auf dem Core-Rechner:")
+            path = text.strip() if ok else ""
+        else:
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self.canvas, "Marken (.roi)", "",
+                                                            "ImageJ-Auswahl (*.roi *.zip)")
+        if path:
+            self.nitrogen.roi_edit.setText(path)
+            self.load_nitrogen()
+
+    def load_nitrogen(self) -> None:
+        path = self.nitrogen.roi_edit.text().strip()
+
+        def done(result) -> None:
+            self.on_nitrogen(result)
+            self.notify(f"{result[0]['marks']} Marken geladen")
+        self.send(lambda: self.client.nitrogen_load(path), done)
+
+    def nitrogen_reference(self, rect) -> None:
+        n = self.nitrogen
+        size, radius = float(n.size.value()), float(n.radius.value())
+        self.send(lambda: self.client.nitrogen_reference(rect, size_nm=size, radius_A=radius), self.on_nitrogen)
+
+    def nitrogen_reference_from_zoom(self) -> None:
+        window = self.canvas.zoom_window()
+        if window is None:
+            self.notify("Kein Bild zum Zoomen da")
+            return
+        self.nitrogen_reference(list(window))
+
+    def start_nitrogen(self) -> None:
+        options = {**self.nitrogen.options(), "roi": self.nitrogen.roi_edit.text().strip()}
+        if self.canvas.nitrogen_marks is not None and len(self.canvas.nitrogen_marks) and not options["roi"]:
+            options.pop("roi")                          # the marks loaded before stay
+        self.set_seeding_view(False)
+        self.send(lambda: self.client.start_nitrogen(**options),
+                  lambda _status: self.notify("Stickstoff-Validierung laeuft (erst ML, dann Training)"))
+
+    def request_nitrogen(self, show: bool = False) -> None:
+        if not self.info.get("open"):
+            self.canvas.set_nitrogen(None)
+            return
+
+        def done(result) -> None:
+            self.on_nitrogen(result)
+            if show and result[0].get("summary"):
+                self.show_histogram(result)
+        self.send(self.client.nitrogen_state, done)
+
+    def on_nitrogen(self, result) -> None:
+        state, arrays = result
+        self._nitrogen_result = result
+        pixel_A = float(self.info.get("pixel_size_nm") or 0.0) * 10.0 or None
+        self.nitrogen.show_state(state, pixel_A)
+        self.canvas.set_nitrogen(arrays.get("marks"), state.get("reference"))
+
+    def on_show_nitrogen(self, on: bool) -> None:
+        self.canvas.show_nitrogen = bool(on)
+        self.canvas.set_nitrogen(self.canvas.nitrogen_marks, self.canvas.nitrogen_reference)
+
+    def show_histogram(self, result=None) -> None:
+        from .nitrogen_dialog import HistogramDialog, result_from_arrays
+        state, arrays = result if result is not None else getattr(self, "_nitrogen_result", ({}, {}))
+        data = result_from_arrays(arrays)
+        if data is None or not state.get("summary"):
+            self.notify("Noch kein Ergebnis der Stickstoff-Validierung")
+            return
+        if self._histogram is None:
+            self._histogram = HistogramDialog(self.canvas)
+        out = self.info.get("out_dir") or ""
+        self._histogram.show_result(data, state["summary"], out and f"{out}/nitrogen")
+        self._histogram.show()
+        self._histogram.raise_()
 
     def on_seeding_config(self, patch: Dict[str, Any]) -> None:
         self.send(lambda: self.client.seeding_config(patch))

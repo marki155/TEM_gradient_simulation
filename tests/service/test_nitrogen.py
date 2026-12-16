@@ -1,0 +1,84 @@
+"""Nitrogen validation in the core: marks, reference, focus, the job, extraction and files."""
+
+import os
+
+import numpy as np
+import pytest
+
+from temsim.learning import detection as det
+from temsim.service.nitrogen import NitrogenError, NitrogenJob
+from temsim.service.session import Session
+
+from .helpers import make_run
+
+
+@pytest.fixture
+def session(tmp_path):
+    path, _, target = make_run(tmp_path / "run")
+    np.save(os.path.join(path, "i_target.npy"), (target ** 2).astype(np.float32))
+    s = Session("cpu")
+    s.set_workspace(str(tmp_path / "ws"))
+    s.open_run(path)
+    return s
+
+
+def test_reference_avoids_the_marks_and_the_focus_is_discs_plus_reference(session):
+    n = session.nitrogen
+    with pytest.raises(NitrogenError):
+        n.suggest_reference()
+    n.set_points([[14.0, 14.0], [20.0, 16.0], [500.0, 500.0]])        # the last one lies outside
+    assert len(n.points) == 2
+    r0, r1, c0, c1 = n.suggest_reference(size_nm=0.6, radius_A=0.5)
+    px = n.pixel_A()
+    for row, col in n.points:                                         # keeps radius + 1 A from every mark
+        dr, dc = max(r0 - row, 0, row - (r1 - 1)), max(c0 - col, 0, col - (c1 - 1))
+        assert np.hypot(dr, dc) >= 1.5 / px - 1e-9
+    n.radius_A = 1.0
+    focus = n.focus_mask()
+    assert focus[14, 14] and focus[r0, c0] and not focus[14, 14 + 6] and focus.sum() < focus.size / 2
+    n.apply_focus(True)
+    loss_mask = session.model.objective.regions()[1].cpu().numpy()
+    assert (loss_mask == focus).all()
+    n.apply_focus(False)
+    assert session.model.objective.focus is None
+
+
+def test_place_snaps_to_atoms_and_track_follows_them(session):
+    n = session.nitrogen
+    atoms, _ = session.detection.fitted_atoms()
+    n.set_points([atoms[3] + 0.5, [2.0, 3.0]])
+    before = len(atoms)
+    report = n.place(intensity=7.0)
+    assert report == {"marks": 2, "added": 1, "taken": 1}
+    after, _ = session.detection.fitted_atoms()
+    layer = session.model.params.layers[session.layer_index()]
+    assert len(after) == before + 1 and float(layer.intensity[-1]) == pytest.approx(7.0)
+    assert np.allclose(n.points[0], atoms[3])
+    with np.errstate(all="ignore"):
+        session.edit("remove_near", points=[[2.0, 3.0]], radius_px=1.0)
+    assert n.track() == 1                                              # the second mark lost its atom
+
+
+def test_job_trains_and_writes_the_histogram(session, tmp_path):
+    model = det.save_detector(str(tmp_path / "models" / "m"), det.UNet(2, 8, 2), {"scale": 6.0})
+    atoms, _ = session.detection.fitted_atoms()
+    n = session.nitrogen
+    n.set_points(atoms[[5, 20]])
+    job = NitrogenJob(session, model=model, threshold=0.99, radius_A=1.5, reference=[30, 64, 40, 72],
+                      max_steps=4, patience=0, neighbour_A=1.5, margin_A=0.2)
+    assert session.model.objective.focus is not None
+    first = job.advance()
+    assert first["phase"] == "detector" and job.report["marks"]["taken"] == 2
+    while not job.done:
+        job.advance()
+    summary = job.report["summary"]
+    assert job.count == 4 and summary["nitrogen"]["count"] == 2 and summary["reference"]["count"] > 0
+    assert summary["reference"]["mean"] == pytest.approx(1.0)
+    folder = job.report["path"]
+    for name in ("nitrogen.csv", "carbon_reference.csv", "carbon_neighbours.csv", "nitrogen_summary.json",
+                 "nitrogen_histogram.png"):
+        assert os.path.exists(os.path.join(folder, name)), name
+    state, arrays = n.state(), n.arrays()
+    assert state["summary"] and arrays["nitrogen.int"].shape == (2,) and arrays["marks"].shape == (2, 2)
+    with pytest.raises(NitrogenError):
+        NitrogenJob(session, model=model, start="weird")

@@ -308,6 +308,9 @@ class Objective:
         #: ``(row0, row1, col0, col1)``: only this window counts for the loss (``None``: the whole image)
         self.window: Optional[Tuple[int, int, int, int]] = None
         self._window_mask: Optional[torch.Tensor] = None
+        #: boolean image or None: the loss counts only there (see :meth:`set_focus`)
+        self.focus: Optional[np.ndarray] = None
+        self._focus_mask: Optional[torch.Tensor] = None
 
     def set_window(self, window: Optional[Tuple[int, int, int, int]]) -> None:
         """Restrict the loss to a rectangle of the image (half-open pixel ranges), or lift it with ``None``."""
@@ -323,6 +326,22 @@ class Objective:
         mask = torch.zeros((h, w), dtype=torch.bool, device=self._target.device)
         mask[r0:r1, c0:c1] = True
         self.window, self._window_mask = (r0, r1, c0, c1), mask
+
+    def set_focus(self, mask: Optional[np.ndarray]) -> None:
+        """Count the loss only where ``mask`` is true (any shape of region, e.g. discs around chosen atoms), or
+        lift it with ``None``.  Unlike the group mask the focus does not change the statistics of the
+        standardisation (the reference mask), so that the contrast is that of the whole image."""
+
+        if mask is None:
+            self.focus, self._focus_mask = None, None
+            return
+        mask = np.asarray(mask, dtype=bool)
+        if mask.shape != tuple(self._target.shape[-2:]):
+            raise ValueError(f"focus {mask.shape} does not fit the image {tuple(self._target.shape[-2:])}")
+        if not mask.any():
+            raise ValueError("empty focus")
+        self.focus = mask
+        self._focus_mask = torch.as_tensor(mask, device=self._target.device)
 
     def _to_tensor(self, a) -> torch.Tensor:
         return torch.as_tensor(np.asarray(a, dtype=np.float32), device=self.device)
@@ -359,6 +378,8 @@ class Objective:
         """
 
         target, mask, reference = self._regions()
+        if self._focus_mask is not None:
+            mask = self._focus_mask if mask is None else (mask.bool() & self._focus_mask)
         if windowed and self._window_mask is not None:
             mask = self._window_mask if mask is None else (mask.bool() & self._window_mask)
         return target, mask, reference

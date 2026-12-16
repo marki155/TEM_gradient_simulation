@@ -40,6 +40,9 @@ from .schema import (DatasetSpec, Group, InitTrain, Layer, LatticeSpec, LayerSou
                      TrainSettings)
 
 TARGET_NAMES = ("target.tif", "target.tiff", "target.npy")
+SECOND_NAMES = ("i_target.tif", "i_target.tiff", "i_target.npy")
+#: prefix of the filtered image that is the target when no ``target.tif`` exists (``GAUSS_<name>``; ``<name>`` is the raw one)
+GAUSS_PREFIX = "GAUSS_"
 INIT_NAMES = ("init.json", "init_random.json")
 DEFAULT_GROUP = "Gr"
 
@@ -95,10 +98,33 @@ def find_masks(folder: str) -> List[str]:
 
 
 def find_target(folder: str) -> Optional[str]:
+    """``target.tif|tiff|npy``; else the one image named ``GAUSS_*`` (the filtered image of the plug-in)."""
+
     for name in TARGET_NAMES:
         path = os.path.join(folder, name)
         if os.path.exists(path):
             return path
+    if not os.path.isdir(folder):
+        return None
+    gauss = [n for n in sorted(os.listdir(folder))
+             if n.upper().startswith(GAUSS_PREFIX) and n.lower().endswith((".tif", ".tiff", ".npy"))]
+    return os.path.join(folder, gauss[0]) if len(gauss) == 1 else None
+
+
+def find_second(folder: str, target_path: Optional[str] = None) -> Optional[str]:
+    """The second target: ``i_target.tif|tiff|npy``; else, for a target ``GAUSS_<name>``, the raw ``<name>``."""
+
+    for name in SECOND_NAMES:
+        path = os.path.join(folder, name)
+        if os.path.exists(path):
+            return path
+    target_path = target_path or find_target(folder)
+    if target_path:
+        base = os.path.basename(target_path)
+        if base.upper().startswith(GAUSS_PREFIX):
+            path = os.path.join(os.path.dirname(target_path), base[len(GAUSS_PREFIX):])
+            if os.path.exists(path):
+                return path
     return None
 
 

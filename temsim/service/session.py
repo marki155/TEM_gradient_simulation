@@ -132,6 +132,9 @@ class Session:
         self.alt_target: Optional[np.ndarray] = None
         #: the atom detector (U-Net) trained on the fitted atoms; see :mod:`temsim.service.detection`
         self.detection = Detection(self)
+        from .nitrogen import Nitrogen                    # imports this module: bound late
+        #: hand-marked nitrogen sites and their validation; see :mod:`temsim.service.nitrogen`
+        self.nitrogen = Nitrogen(self)
 
     # ------------------------------------------------------------------ opening
     @property
@@ -144,18 +147,18 @@ class Session:
         return self.model
 
     def load_alt_target(self, *folders: str) -> None:
-        """Read ``i_target.tif|tiff|npy`` from the first of ``folders`` that has one (if its shape fits)."""
+        """Read the second target (``i_target.tif|tiff|npy``, or the raw image next to a ``GAUSS_`` target) from the
+        first of ``folders`` that has one (if its shape fits)."""
 
         self.alt_target = None
         shape = tuple(self.assembly.target.shape)
         for folder in folders:
-            for name in ALT_TARGET_NAMES:
-                path = os.path.join(folder, name)
-                if os.path.exists(path):
-                    image = datasets.prepare_target(datasets.read_image(path))
-                    if tuple(image.shape) == shape:
-                        self.alt_target = image
-                        return
+            path = datasets.find_second(folder) if os.path.isdir(folder) else None
+            if path:
+                image = datasets.prepare_target(datasets.read_image(path))
+                if tuple(image.shape) == shape:
+                    self.alt_target = image
+                    return
 
     def open_assembly(self, assembly: Assembly) -> Dict[str, Any]:
         model = Model(assembly.experiment, assembly.target, assembly.settings, assembly.state, self.device)
@@ -164,6 +167,7 @@ class Session:
         self.seed_layer = 0
         self.candidates = np.zeros((0, 2))
         self.detection.reset()
+        self.nitrogen.reset()
         self.revision += 1
         return self.info()
 

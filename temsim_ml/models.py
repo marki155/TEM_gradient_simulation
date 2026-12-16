@@ -16,26 +16,10 @@ from __future__ import annotations
 
 import os
 import shutil
-from typing import Any, Dict, List
 
 from temsim.learning import detection as det
 
-GLOBAL_MODELS = os.path.expanduser(os.environ.get("TEMSIM_MODELS") or "~/data/models")
-LOCAL_MODELS = os.path.expanduser("~/data/models_local")
-
-
-def list_models(directory: str) -> List[Dict[str, Any]]:
-    """The detectors in ``directory``, newest first: ``{name, path, meta}``."""
-
-    if not os.path.isdir(directory):
-        return []
-    found = []
-    for name in sorted(os.listdir(directory)):
-        path = os.path.join(directory, name)
-        if det.is_detector(path):
-            found.append({"name": name, "path": path, "meta": det.read_meta(path)})
-    found.sort(key=lambda m: m["meta"].get("created", ""), reverse=True)
-    return found
+GLOBAL_MODELS, LOCAL_MODELS, list_models = det.GLOBAL_MODELS, det.LOCAL_MODELS, det.list_models
 
 
 def promote(path: str, name: str = "", target_dir: str = GLOBAL_MODELS) -> str:

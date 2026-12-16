@@ -125,6 +125,54 @@ class TrainingJob(Job):
         return {"kind": self.kind, "done": self.done, "count": self.count, "limit": self.limit, **self.last}
 
 
+def release(session: Session, aberrations: str = "all", positions: bool = True, intensities: bool = True,
+            occupancies: bool = False, normalisation: bool = True, lr_aberrations: float = 1e-2,
+            lr_positions: float = 1e-3, lr_intensities: float = 1e-4, repulsion: float = 10.0,
+            repulsion_A: float = 1.42, layer=None) -> None:
+    """Refinement settings (Section 3) with the chosen quantities released.
+
+    ``aberrations``: ``"all"``, ``"none"`` or a comma separated list such as ``"C10,C30"``.
+    """
+
+    session.refine(layer, repulsion=float(repulsion), repulsion_A=float(repulsion_A),
+                   train_occupancies=bool(occupancies))
+    model = session.require_model()
+    st = model.settings
+    wanted = (set(st.aberration_flags) if aberrations == "all" else set() if aberrations in ("none", "")
+              else {a.strip() for a in str(aberrations).split(",")})
+    st.aberration_flags = {key: key in wanted for key in st.aberration_flags}
+    st.aberrations.enabled, st.aberrations.lr = bool(wanted), float(lr_aberrations)
+    st.normalisation.enabled = bool(normalisation)
+    lt = st.layer(model.experiment.layers[session.layer_index(layer)].name)
+    lt.free_positions.enabled, lt.free_positions.lr = bool(positions), float(lr_positions)
+    lt.intensities.enabled, lt.intensities.lr = bool(intensities), float(lr_intensities)
+    lt.occupancies.enabled = bool(occupancies)
+    session.settings_changed()
+
+
+class ConvergingTraining(TrainingJob):
+    """Training that also ends when the best loss has not improved by ``rel_tol`` (relative) within
+    ``patience`` steps (``patience = 0``: only the step limit)."""
+
+    def __init__(self, session: Session, steps: int, patience: int = 0, rel_tol: float = 0.0):
+        super().__init__(session, steps)
+        self.patience, self.rel_tol = int(patience), float(rel_tol)
+        self.best, self.best_step = math.inf, 0
+        self.reason = "max. Schritte"
+
+    def advance(self, capture: bool = False) -> Dict[str, Any]:
+        out = super().advance(capture)
+        loss = out["loss"]
+        if not math.isfinite(loss):
+            raise SessionError(f"loss is {loss} after {self.count} steps")
+        if loss < self.best - self.rel_tol * abs(self.best if math.isfinite(self.best) else loss):
+            self.best, self.best_step = loss, self.count
+        if not self.done and self.patience and self.count - self.best_step >= self.patience:
+            self.done, self.reason = True, "konvergiert"
+            out["done"] = self.last["done"] = True
+        return out
+
+
 class SeedingJob(Job):
     kind = "seeding"
     #: seconds after which a chunk ends early, so that commands (stop, pause) are not kept waiting

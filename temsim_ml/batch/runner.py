@@ -48,6 +48,9 @@ from . import job as jobs
 from . import render
 
 
+NITROGEN_DIR = "nitrogen"
+
+
 class Stopped(Exception):
     pass
 
@@ -105,6 +108,10 @@ class Runner:
         except Exception as exc:                         # noqa: BLE001 -- nothing may end the night silently
             outcome = "failed"
             self.log(f"Auftrag abgebrochen: {exc}\n{traceback.format_exc()}")
+        try:
+            self.nitrogen_overall()
+        except Exception as exc:                         # noqa: BLE001
+            self.log(f"Stickstoff gesamt: FEHLER {exc}")
         self.publish(state=outcome, current={})
         if outcome == "finished":
             self.log(f"fertig: {self.state['done']} von {total} Bildern, {self.state['failed']} Fehler")
@@ -234,6 +241,7 @@ class Runner:
         tag = f"{entry['name']}" + (f" Frame {k}" if int(entry["frames"]) > 1 else "")
         self.log(f"{tag}: Start ({'aus Vorgänger: ' + jobs.WARM_STARTS[mode] if mode != 'none' and k else 'neu'})")
         steps = []
+        self._frame = (entry, where)
         for index, step in enumerate(self.job["pipeline"]):
             self.check_stop()
             self.publish(current={**self.state["current"], "step": index, "steps": len(self.job["pipeline"]),
@@ -321,49 +329,77 @@ class Runner:
         return out
 
     def step_train(self, p: Dict[str, Any]) -> Dict[str, Any]:
-        from temsim.service.jobs import TrainingJob
+        from temsim.service.jobs import ConvergingTraining, release
 
         s = self.session
-        model = s.model
-        if sum(model.params.counts()) == 0 and (p.get("positions") or p.get("intensities")):
+        if sum(s.model.params.counts()) == 0 and (p.get("positions") or p.get("intensities")):
             self.log("  Training: keine Atome im Modell")
-        s.refine(repulsion=float(p["repulsion"]), repulsion_A=float(p["repulsion_A"]),
-                 train_occupancies=bool(p.get("occupancies")))
-        st = model.settings
-        choice = p.get("aberrations", "all")
-        wanted = set(st.aberration_flags) if choice == "all" else set() if choice == "none" else set(choice.split(","))
-        st.aberration_flags = {key: key in wanted for key in st.aberration_flags}
-        st.aberrations.enabled = bool(wanted)
-        st.aberrations.lr = float(p["lr_aberrations"])
-        st.normalisation.enabled = bool(p.get("normalisation", True))
-        name = model.experiment.layers[s.layer_index()].name
-        lt = st.layer(name)
-        lt.free_positions.enabled, lt.free_positions.lr = bool(p.get("positions")), float(p["lr_positions"])
-        lt.intensities.enabled, lt.intensities.lr = bool(p.get("intensities")), float(p["lr_intensities"])
-        lt.occupancies.enabled = bool(p.get("occupancies"))
-        s.settings_changed()
-        job = TrainingJob(s, steps=int(p["max_steps"]))
-        patience, rel_tol = int(p.get("patience", 0)), float(p.get("rel_tol", 0.0))
-        best, best_step, reason = np.inf, 0, "max. Schritte"
+        release(s, **{k: p[k] for k in ("aberrations", "positions", "intensities", "occupancies", "normalisation",
+                                         "lr_aberrations", "lr_positions", "lr_intensities", "repulsion",
+                                         "repulsion_A")})
+        job = ConvergingTraining(s, int(p["max_steps"]), int(p.get("patience", 0)), float(p.get("rel_tol", 0.0)))
+        self._train(job)
+        return {"steps": job.count, "loss": round(float(job.last.get("loss", np.nan)), 6), "stop": job.reason,
+                **({"merged": job.merged} if job.merged else {})}
+
+    def _train(self, job) -> None:
+        """Advance a training job to its end; publishes the progress and listens for STOP every 2 s."""
+
         last_publish = 0.0
         while not job.done:
             status = job.advance()
-            loss = status["loss"]
-            if not np.isfinite(loss):
-                raise RuntimeError(f"Loss ist {loss} nach {job.count} Schritten")
-            if loss < best - rel_tol * abs(best if np.isfinite(best) else loss):
-                best, best_step = loss, job.count
-            if patience and job.count - best_step >= patience:
-                reason = "konvergiert"
-                break
             if time.monotonic() - last_publish > 2.0:
                 self.check_stop()
                 self.publish(current={**self.state["current"], "progress": [job.count, job.limit],
-                                      "loss": loss})
+                                      "loss": status.get("loss")})
                 last_publish = time.monotonic()
-        merged = job.merged
-        return {"steps": job.count, "loss": round(float(job.last.get("loss", np.nan)), 6), "stop": reason,
-                **({"merged": merged} if merged else {})}
+
+    def step_nitrogen(self, p: Dict[str, Any]) -> Dict[str, Any]:
+        from temsim.service.nitrogen import NitrogenJob
+
+        entry, where = self._frame
+        job = NitrogenJob(self.session, roi=entry.get("roi") or "", export=False, **p)
+        self.publish(current={**self.state["current"], "progress": None, "loss": None})
+        job.advance()                                     # the detector
+        self._train(job)
+        out = self.session.nitrogen.export(os.path.join(where, NITROGEN_DIR))
+        summary = job.report["summary"]
+        n = summary["nitrogen"]
+        return {"marks": job.report["marks"]["marks"], "ml": job.report["detector"]["inserted"],
+                "steps": job.count, "stop": job.training.reason,
+                "N": f"{n['mean']:.3f}±{n['std']:.3f}" if n["mean"] is not None else "-",
+                "C_ref": summary["reference"]["count"], "files": out}
+
+    def nitrogen_overall(self) -> None:
+        """All frames with a nitrogen validation together: the ratios (each frame calibrated by its own carbon)."""
+
+        from temsim.data import nitrogen as results
+        parts = {key: [] for key in ("nitrogen", "reference", "neighbours")}
+        frames = 0
+        for entry in self.job["inputs"]:
+            for k in range(int(entry["frames"])):
+                folder = os.path.join(jobs.frame_dir(self.dir, entry, k), NITROGEN_DIR)
+                if not os.path.exists(os.path.join(folder, results.FILES["summary"])):
+                    continue
+                frames += 1
+                for key in parts:
+                    rows = render.read_table(os.path.join(folder, results.FILES[key]))
+                    parts[key].append(np.array([float(r["ratio_to_carbon"]) for r in rows]))
+        if not frames:
+            return
+        result = {key: {"positions": np.zeros((0, 2)), "intensity": np.concatenate(v) if v else np.zeros(0),
+                        "marked": np.zeros((0, 2)), "moved_A": np.zeros(0)} for key, v in parts.items()}
+        exponent = next((float(s["params"].get("exponent", 1.7)) for s in self.job["pipeline"]
+                         if s["kind"] == "nitrogen"), results.DEFAULT_EXPONENT)
+        summary = results.summarise(result, exponent)
+        summary["frames"] = frames
+        out = os.path.join(self.dir, "nitrogen_gesamt")
+        os.makedirs(out, exist_ok=True)
+        jobs.write_json(os.path.join(out, results.FILES["summary"]), summary)
+        results.save_png(os.path.join(out, results.FILES["histogram"]), result, summary)
+        n = summary["nitrogen"]
+        self.log(f"Stickstoff gesamt ({frames} Bilder, {n['count']} Marken): I/I_C = {n['mean']:.3f} ± {n['std']:.3f}"
+                 f" -> {out}")
 
     def step_seeding(self, p: Dict[str, Any]) -> Dict[str, Any]:
         from temsim.service.jobs import SeedingJob

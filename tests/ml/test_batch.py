@@ -148,3 +148,31 @@ def test_window_builds_and_starts_a_job(tmp_path, qapp, monkeypatch):
         other.close()
     finally:
         window.close()
+
+
+def test_nitrogen_step_with_gauss_named_folder(tmp_path):
+    from ..data.test_roi_nitrogen import point_roi
+    _, model = _data(tmp_path)
+    folder = tmp_path / "gauss"
+    folder.mkdir()
+    target = smooth_target()
+    tifffile.imwrite(str(folder / "GAUSS_scan.tif"), target)
+    tifffile.imwrite(str(folder / "scan.tif"), target ** 2)
+    (folder / "GAUSS_scan.roi").write_bytes(point_roi([12.0, 14.5], [10.0, 13.0]))
+    entry = jobs.folder_input(str(folder))
+    assert entry["target"].endswith("GAUSS_scan.tif") and entry["i_target"].endswith(os.sep + "scan.tif")
+    assert entry["roi"].endswith(".roi")
+    job = {"output": str(tmp_path / "out"), "device": "cpu",
+           "template": {"pixel_size_nm": PX, "voltage_kV": 80.0, "mode": "tem"}, "inputs": [entry],
+           "pipeline": [jobs.make_step("nitrogen", model=model, threshold=0.0, radius_A=0.5, reference_nm=0.6,
+                                       neighbour_A=1.0, max_steps=3, patience=0)]}
+    assert jobs.check_job(job) == []
+    jobs.save_job(job)
+    assert runner.run_job(job["output"]) == "finished"
+    report = jobs.read_json(os.path.join(job["output"], "gauss", jobs.REPORT_FILE))
+    assert report["ok"], report
+    assert report["steps"][0]["marks"] == 2
+    assert os.path.exists(os.path.join(job["output"], "gauss", "nitrogen", "nitrogen_histogram.png"))
+    assert os.path.exists(os.path.join(job["output"], "nitrogen_gesamt", "nitrogen_histogram.png"))
+    job["inputs"][0]["roi"] = ""
+    assert any(".roi" in p for p in jobs.check_job(job))

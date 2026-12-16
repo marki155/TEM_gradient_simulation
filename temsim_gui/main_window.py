@@ -24,7 +24,7 @@ from matplotlib.backends.backend_qtagg import NavigationToolbar2QT
 from .canvas import PlotCanvas
 from .connection import Connection, SpawnedCore
 from .controller import Controller
-from .panels import INSERT, ConnectionPanel, ControlPanel, DetectionPanel, InsertPanel, StrainPanel
+from .panels import INSERT, NITROGEN, ConnectionPanel, ControlPanel, DetectionPanel, InsertPanel, NitrogenPanel, StrainPanel
 from .train_editor import TrainEditor
 from .values_editor import ValuesEditor
 from .widgets import CollapsibleSection
@@ -64,6 +64,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.strain_section = CollapsibleSection("Strain-Kontrollgitter", expanded=False)
         self.strain_section.content_layout.addWidget(self.strain)
         self.control.add_mode_panel(self.insert)
+        self.nitrogen = NitrogenPanel()
+        self.control.add_mode_panel(self.nitrogen)
         self.link = ConnectionPanel()
         self.detection = DetectionPanel()
         for widget in (self.link, self.control, self.detection, self.strain_section):
@@ -95,7 +97,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.insert.method_changed.connect(self.apply_mode)
         self.apply_mode()
         self.controller = Controller(connection, self.canvas, self.control, self.insert,
-                                     self.strain, self.values, self.train, self, self.detection)
+                                     self.strain, self.values, self.train, self, self.detection, self.nitrogen)
         self.controller.remote = core is None and not is_local(connection.endpoint)
         self.controller.notified.connect(lambda text: self.statusBar().showMessage(text, 8000))
         self.controller.refresh_model()
@@ -105,10 +107,12 @@ class MainWindow(QtWidgets.QMainWindow):
         """Show what the chosen mode (and insertion method) needs, nothing else."""
 
         inserting = self.control.mode == INSERT
+        nitrogen = self.control.mode == NITROGEN
         self.insert.set_active(inserting)
+        self.nitrogen.setVisible(nitrogen)
         self.canvas.click_mode = inserting and self.insert.method == "manual"
-        self.control.show_actions(inserting, self.insert.method == "seeding")
-        self.strain_section.setVisible(not inserting)
+        self.control.show_actions(inserting, self.insert.method == "seeding", nitrogen)
+        self.strain_section.setVisible(not inserting and not nitrogen)
         self.editor_scroll.setVisible(not inserting)
 
     def closeEvent(self, event: QtGui.QCloseEvent) -> None:

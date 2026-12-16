@@ -39,6 +39,7 @@ import zmq
 
 from . import assemble, protocol
 from .jobs import Clock, DetectorJob, Job, PropellerJob, SeedingJob, TrainingJob
+from .nitrogen import NitrogenJob
 from .sender import Flow, FrameSender, Packet, package
 from .session import Session, SessionError
 
@@ -431,6 +432,46 @@ class Server:
 
     def cmd_export_detected(self, identity, args, arrays) -> Result:
         return {"path": self.session.detection.export(float(args.get("tolerance_A", 0.5)))}, {}
+
+    def _nitrogen(self) -> Result:
+        n = self.session.nitrogen
+        return {"nitrogen": n.state()}, n.arrays()
+
+    def cmd_nitrogen_load(self, identity, args, arrays) -> Result:
+        self.session.require_model()
+        if "points" in arrays:
+            self.session.nitrogen.set_points(arrays["points"], args.get("source", "extern"))
+        else:
+            self.session.nitrogen.load(args.get("path") or "")
+        return self._nitrogen()
+
+    def cmd_nitrogen_reference(self, identity, args, arrays) -> Result:
+        n = self.session.nitrogen
+        if args.get("radius_A") is not None:
+            n.radius_A = float(args["radius_A"])
+        if args.get("rect") is not None:
+            n.set_reference(args["rect"])
+        else:
+            n.suggest_reference(float(args.get("size_nm", 2.0)))
+        if self.session.model.objective.focus is not None:
+            n.apply_focus(True)
+            self.clock.frame_now()
+        return self._nitrogen()
+
+    def cmd_nitrogen_focus(self, identity, args, arrays) -> Result:
+        self.session.nitrogen.apply_focus(bool(args.get("on", True)))
+        self.clock.frame_now()
+        return self._nitrogen()
+
+    def cmd_nitrogen_state(self, identity, args, arrays) -> Result:
+        return self._nitrogen()
+
+    def cmd_start_nitrogen(self, identity, args, arrays) -> Result:
+        self.session.require_model()
+        return self._start(NitrogenJob(self.session, **args))
+
+    def cmd_nitrogen_export(self, identity, args, arrays) -> Result:
+        return {"path": self.session.nitrogen.export(args.get("folder") or None)}, {}
 
     def cmd_pause(self, identity, args, arrays) -> Result:
         if self.job is not None:

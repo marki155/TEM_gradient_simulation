@@ -1,5 +1,7 @@
 """Part V, Sections 5-12: the window against a real core (offscreen)."""
 
+import os
+
 import numpy as np
 import pytest
 
@@ -307,3 +309,43 @@ def test_detector_handoff_shows_and_inserts(server, tmp_path, qapp, pump):
         w.controller.finish(False)
         connection.close()
         w.close()
+
+
+def test_nitrogen_mode_loads_marks_runs_and_shows_the_histogram(window, pump, tmp_path, monkeypatch):
+    from temsim.learning import detection as det
+    from temsim_gui.panels import NITROGEN
+    from ..data.test_roi_nitrogen import point_roi
+
+    model = det.save_detector(str(tmp_path / "models" / "m"), det.UNet(2, 8, 2), {"scale": 6.0})
+    monkeypatch.setattr(det, "resolve_model", lambda name="": model)
+    from temsim.service.detection import Detection          # an untrained net: insert nothing it "finds"
+    monkeypatch.setattr(Detection, "insert", lambda self, **_k: {"candidates": 0, "accepted": 0})
+    c, n = window.controller, window.nitrogen
+    run = c.info["out_dir"]
+    frame = c.canvas.frame
+    np.save(os.path.join(run, "i_target.npy"), np.asarray(frame.target, dtype=np.float32) ** 2)
+    c.open_run(run)
+    pump(lambda: c.info.get("i_target"))
+    window.control.set_mode(NITROGEN)
+    assert not n.isHidden() and window.insert.isHidden() and not window.control.start_btn.isVisible()
+    atoms = c.canvas.frame.layers[0].pos
+    corner = atoms[np.argsort(atoms.sum(axis=1))[:2]]                 # two atoms near a corner
+    (tmp_path / "marks.roi").write_bytes(point_roi(list(corner[:, 1]), list(corner[:, 0])))
+    n.roi_edit.setText(str(tmp_path / "marks.roi"))
+    n.load_btn.click()
+    pump(lambda: len(window.canvas.nitrogen_marks) == 2)
+    n.radius.setValue(0.5)
+    n.size.setValue(0.5)
+    n.suggest_btn.click()
+    pump(lambda: window.canvas.nitrogen_reference is not None)
+    assert "Zeilen" in n.reference_label.text()
+    c.nitrogen_reference([0, 64, 24, 72])                          # a larger one: the test run has few atoms
+    pump(lambda: window.canvas.nitrogen_reference == (0, 64, 24, 72))
+    n.steps.setValue(3)
+    n.patience.setValue(0)
+    n.neighbour.setValue(1.0)
+    n.start_btn.click()
+    pump(lambda: c._histogram is not None and c._histogram.isVisible(), timeout=120)
+    assert "N: I/I_C" in n.result_label.text() and n.histogram_btn.isEnabled() and n.focus_btn.isEnabled()
+    n.focus_btn.click()
+    pump(lambda: not n.focus_btn.isEnabled())

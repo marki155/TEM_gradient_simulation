@@ -35,7 +35,7 @@ from PySide6 import QtCore, QtWidgets
 
 from .widgets import CollapsibleSection, double_spin, int_spin, row_of, set_quietly
 
-TRAINING, INSERT = "training", "insert"
+TRAINING, INSERT, NITROGEN = "training", "insert", "nitrogen"
 
 
 class ConnectionPanel(CollapsibleSection):
@@ -82,7 +82,7 @@ class ConnectionPanel(CollapsibleSection):
 class ControlPanel(QtWidgets.QWidget):
     """Status, mode, job buttons, view options and (in the training mode) editing of the model."""
 
-    MODES = (("Training", TRAINING), ("Atome einfuegen", INSERT))
+    MODES = (("Training", TRAINING), ("Atome einfuegen", INSERT), ("Stickstoff-Validierung", NITROGEN))
 
     mode_changed = QtCore.Signal(str)
 
@@ -119,7 +119,8 @@ class ControlPanel(QtWidgets.QWidget):
         for label, key in self.MODES:
             self.mode_combo.addItem(label, key)
         self.mode_combo.setToolTip("Training: Optimierer laufen lassen.\n"
-                                   "Atome einfuegen: neue Atome per Seeding oder aus den Diff-Minima setzen.")
+                                   "Atome einfuegen: neue Atome per Seeding oder aus den Diff-Minima setzen.\n"
+                                   "Stickstoff-Validierung: von Hand markierte N (.roi) gegen eine C-Referenz auswerten.")
         self.mode_combo.currentIndexChanged.connect(lambda _=None: self.mode_changed.emit(self.mode))
         form = QtWidgets.QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
@@ -240,14 +241,15 @@ class ControlPanel(QtWidgets.QWidget):
         if index >= 0 and index != self.mode_combo.currentIndex():
             self.mode_combo.setCurrentIndex(index)
 
-    def show_actions(self, inserting: bool, seeding_method: bool) -> None:
+    def show_actions(self, inserting: bool, seeding_method: bool, nitrogen: bool = False) -> None:
         """Mode dependent parts: the start button that fits, the training-only options."""
 
         self._inserting, self._seeding_method = inserting, seeding_method
-        self.start_btn.setVisible(not inserting)
+        training = not inserting and not nitrogen
+        self.start_btn.setVisible(training)
         self.seed_btn.setVisible(inserting and seeding_method)
-        self.gradient_box.setVisible(not inserting)
-        self.edit_section.setVisible(not inserting)
+        self.gradient_box.setVisible(training)
+        self.edit_section.setVisible(training)
 
     # ------------------------------------------------------------------ showing
     def set_state(self, state: str, job: Optional[str] = None, open_: bool = True) -> None:
@@ -768,6 +770,106 @@ class DetectionPanel(CollapsibleSection):
         self.result_label.setText(f"{summary.get('predicted', 0)} vorhergesagt ({summary.get('model') or '-'}): "
                                   f"{summary.get('new', 0)} fehlen im Fit, {summary.get('unconfirmed', 0)} gefittete "
                                   f"nicht bestaetigt")
+
+
+class NitrogenPanel(QtWidgets.QGroupBox):
+    """Stickstoff-Validierung: hand-marked N (ImageJ .roi), a carbon reference, discs around the marks; the core
+    optimises there and compares the intensities of the marks with the carbon reference (histogram)."""
+
+    def __init__(self, parent: Optional[QtWidgets.QWidget] = None):
+        super().__init__("Stickstoff-Validierung", parent)
+        self.setToolTip(
+            "Die von Hand markierten Stickstoffe (.roi aus ImageJ) gelten als wahr: dort sitzt ein Atom, dessen\n"
+            "Intensitaet frei optimiert wird (es darf auch C oder O herauskommen).\n"
+            "Optimiert wird nur in Kreisen um die Marken und in einer C-Referenz (Bereich nur mit Kohlenstoff,\n"
+            "kalibriert den Kontrast). Kohlenstoffe findet das globale ML-Modell.\n"
+            "Ergebnis: I / <I> der C-Referenz als Histogramm, Tabellen im Ausgabeordner (nitrogen/).")
+        form = QtWidgets.QFormLayout(self)
+        self.roi_edit = QtWidgets.QLineEdit()
+        self.roi_edit.setPlaceholderText("leer: .roi im Datenordner")
+        self.roi_btn = QtWidgets.QPushButton("…")
+        self.roi_btn.setFixedWidth(30)
+        self.load_btn = QtWidgets.QPushButton("Laden")
+        form.addRow("Marken (.roi)", row_of(self.roi_edit, self.roi_btn, self.load_btn))
+        self.marks_label = QtWidgets.QLabel("keine Marken")
+        self.show_marks = QtWidgets.QCheckBox("anzeigen")
+        self.show_marks.setChecked(True)
+        form.addRow(row_of(self.marks_label, self.show_marks))
+
+        self.radius = double_spin(5.0, 1.0, 30.0, 0.5, 1, suffix=" Å",
+                                  tip="Radius der Kreise um jede Marke: dort werden die Kohlenstoffe gesucht und\n"
+                                      "optimiert (5 Å reicht bis zur dritten Nachbarschale).")
+        self.neighbour = double_spin(3.0, 0.5, 20.0, 0.25, 2, suffix=" Å",
+                                     tip="Ausgewertete C-Nachbarn: Abstand zur Marke hoechstens so viel (kleiner als\n"
+                                         "der Radius, weil am Kreisrand Atome ausserhalb fehlen).")
+        form.addRow("Radius um N", self.radius)
+        form.addRow("Nachbarn bis", self.neighbour)
+
+        self.size = double_spin(2.0, 0.3, 20.0, 0.1, 1, suffix=" nm",
+                                tip="Kantenlaenge der vorgeschlagenen C-Referenz. Passt kein Quadrat dieser Groesse\n"
+                                    "(Abstand zu den Marken, Defekte, Maske), wird es schrittweise kleiner.")
+        self.suggest_btn = QtWidgets.QPushButton("vorschlagen")
+        self.zoom_btn = QtWidgets.QPushButton("= Zoom")
+        self.zoom_btn.setToolTip("Den aktuellen Zoom als C-Referenz nehmen (nur Kohlenstoff darin!).")
+        form.addRow("C-Referenz", row_of(self.size, self.suggest_btn, self.zoom_btn))
+        self.reference_label = QtWidgets.QLabel("-")
+        self.reference_label.setWordWrap(True)
+        form.addRow("", self.reference_label)
+
+        self.steps = int_spin(1500, 10, 1_000_000, 100, tip="hoechstens so viele Trainingsschritte")
+        self.patience = int_spin(200, 0, 1_000_000, 50,
+                                 tip="Konvergenz: Ende, wenn der Loss so viele Schritte nicht besser wurde (0 = aus)")
+        form.addRow("Schritte", row_of(self.steps, QtWidgets.QLabel("Konvergenz"), self.patience))
+        self.exponent = double_spin(1.7, 0.5, 3.0, 0.1, 2,
+                                    tip="Erwartungslinien im Histogramm: (Z/6)^n, ADF etwa n = 1.7")
+        form.addRow("Exponent n", self.exponent)
+
+        self.start_btn = QtWidgets.QPushButton("Validierung starten")
+        self.start_btn.setToolTip("Marken setzen, ML findet die Kohlenstoffe, Training (Aberrationen, Positionen,\n"
+                                  "Intensitaeten) in den Kreisen und der Referenz, dann Auswertung und Export.")
+        self.focus_btn = QtWidgets.QPushButton("Fokus aufheben")
+        self.focus_btn.setToolTip("Der Loss zaehlt wieder im ganzen Bild (die Atome bleiben).")
+        form.addRow(row_of(self.start_btn, self.focus_btn))
+        self.result_label = QtWidgets.QLabel("-")
+        self.result_label.setWordWrap(True)
+        form.addRow("Ergebnis", self.result_label)
+        self.histogram_btn = QtWidgets.QPushButton("Histogramm …")
+        self.histogram_btn.setEnabled(False)
+        form.addRow(self.histogram_btn)
+
+    def options(self) -> Dict[str, Any]:
+        return {"radius_A": float(self.radius.value()), "neighbour_A": float(self.neighbour.value()),
+                "reference_nm": float(self.size.value()), "max_steps": int(self.steps.value()),
+                "patience": int(self.patience.value()), "exponent": float(self.exponent.value())}
+
+    def show_state(self, state: Dict[str, Any], pixel_A: Optional[float] = None) -> None:
+        marks = int(state.get("marks") or 0)
+        self.marks_label.setText(f"{marks} Marken" + (f" ({state['source'].rsplit('/', 1)[-1]})"
+                                                      if state.get("source") else "") if marks else "keine Marken")
+        ref = state.get("reference")
+        if ref:
+            text = f"Zeilen {ref[0]}–{ref[1]}, Spalten {ref[2]}–{ref[3]}"
+            if pixel_A:
+                text += f" ({(ref[1] - ref[0]) * pixel_A / 10:.2f} × {(ref[3] - ref[2]) * pixel_A / 10:.2f} nm)"
+            self.reference_label.setText(text)
+        else:
+            self.reference_label.setText("-")
+        self.focus_btn.setEnabled(bool(state.get("focus")))
+        summary = state.get("summary")
+        self.histogram_btn.setEnabled(bool(summary))
+        if summary:
+            def spread(part) -> str:
+                if not part.get("count"):
+                    return "- (n=0)"
+                return f"{part['mean']:.3f} ± {part['std']:.3f} (Median {part['median']:.3f}, n={part['count']})"
+            self.result_label.setText(
+                f"N: I/I_C = {spread(summary['nitrogen'])}\n"
+                f"C-Nachbarn: {spread(summary['neighbours'])}\n"
+                f"C-Referenz: {spread(summary['reference'])}\n"
+                f"Erwartung N {summary['expected']['N']:.2f}, O {summary['expected']['O']:.2f}"
+                + (f"; {summary['lost']} Marken ohne Atom" if summary.get("lost") else ""))
+        else:
+            self.result_label.setText("-")
 
 
 class StrainPanel(QtWidgets.QWidget):

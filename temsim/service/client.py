@@ -282,6 +282,32 @@ class Client:
     def export_detected(self, tolerance_A: float = 0.5) -> str:
         return self.call("export_detected", {"tolerance_A": tolerance_A}).result["path"]
 
+    def nitrogen_load(self, path: str = "", points: Optional[np.ndarray] = None
+                      ) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        arrays = None if points is None else {"points": np.asarray(points, dtype=np.float64).reshape(-1, 2)}
+        reply = self.call("nitrogen_load", {"path": path}, arrays)
+        return reply.result["nitrogen"], reply.arrays
+
+    def nitrogen_reference(self, rect=None, size_nm: float = 2.0,
+                           radius_A: Optional[float] = None) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        reply = self.call("nitrogen_reference", {"rect": None if rect is None else [int(v) for v in rect],
+                                                 "size_nm": size_nm, "radius_A": radius_A})
+        return reply.result["nitrogen"], reply.arrays
+
+    def nitrogen_focus(self, on: bool = True) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        reply = self.call("nitrogen_focus", {"on": bool(on)})
+        return reply.result["nitrogen"], reply.arrays
+
+    def nitrogen_state(self) -> Tuple[Dict[str, Any], Dict[str, np.ndarray]]:
+        reply = self.call("nitrogen_state")
+        return reply.result["nitrogen"], reply.arrays
+
+    def start_nitrogen(self, **options) -> Dict[str, Any]:
+        return self.call("start_nitrogen", options).result["status"]
+
+    def nitrogen_export(self, folder: str = "") -> str:
+        return self.call("nitrogen_export", {"folder": folder}).result["path"]
+
     def start_seeding(self, **options) -> Dict[str, Any]:
         return self.call("start_seeding", options).result["status"]
 

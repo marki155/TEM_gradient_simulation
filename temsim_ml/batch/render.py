@@ -34,6 +34,11 @@ def read_atoms(path: str) -> Optional[Tuple[np.ndarray, np.ndarray]]:
     return positions, intensity
 
 
+def read_table(path: str):
+    with open(path, newline="") as f:
+        return list(csv.DictReader(f))
+
+
 def write_atoms(path: str, positions: np.ndarray, intensity: np.ndarray, layers: Optional[np.ndarray] = None) -> None:
     with open(path, "w", newline="") as f:
         writer = csv.writer(f)
