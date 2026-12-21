@@ -78,5 +78,9 @@ def test_ratios_tables_and_histogram(tmp_path):
     assert json.load(open(paths["summary"]))["reference_rect"] == [0, 10, 0, 10]
     png = results.save_png(str(tmp_path / "h.png"), result, summary)
     assert os.path.getsize(png) > 1000
+    from matplotlib.figure import Figure
+    figure = Figure()
+    results.draw(figure, result, summary)
+    assert [ax.get_ylabel() for ax in figure.axes] == ["Dichte", "Anzahl"]
     with pytest.raises(ValueError):
         results.summarise({**result, "reference": {"positions": np.zeros((0, 2)), "intensity": np.zeros(0)}})

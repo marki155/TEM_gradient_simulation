@@ -39,6 +39,7 @@ Implementation
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import os
 import time
@@ -367,6 +368,8 @@ class Nitrogen:
 #: intensities must be free enough to leave their start value within a few hundred steps
 DEFAULT_LR_INTENSITIES = 1e-2
 START_VALUES = ("ml", "carbon")
+#: predictions closer than this to a mark are not inserted (the merge distance of the insertion) [Å]
+PROTECT_A = 1.0
 TRAIN_KEYS = ("aberrations", "positions", "intensities", "occupancies", "normalisation", "lr_aberrations",
               "lr_positions", "lr_intensities", "repulsion", "repulsion_A")
 
@@ -428,12 +431,26 @@ class NitrogenJob(Job):
         d.name = os.path.basename(path.rstrip("/"))
         predicted = d.predict(threshold=o["threshold"], min_distance_A=o["min_distance_A"])["predicted"]
         self.report["marks"] = n.place(intensity=self._start_intensity())
+        self.report["protected"] = self._protect_marks()
         report = d.insert(tolerance_A=o["tolerance_A"], check_collisions=True, check_loss=o["check_loss"])
         n.track()
         self.report["detector"] = {"model": d.name, "predicted": predicted, "inserted": report["accepted"]}
         release(s, **self.train)
         self.training = ConvergingTraining(s, *self.steps)
         self.report["setup_s"] = round(time.monotonic() - started, 1)
+
+    def _protect_marks(self) -> int:
+        """Drop the predictions within ``PROTECT_A`` of a mark, so that the collision rule of the insertion
+        (merge with an atom closer than 1 Å) cannot replace or shift a marked atom; returns how many."""
+
+        d, n = self.session.detection, self.session.nitrogen
+        p = d.prediction
+        if p is None or len(p.positions) == 0 or n.points is None or len(n.points) == 0:
+            return 0
+        distance, _ = cKDTree(n.points).query(p.positions)
+        keep = distance > PROTECT_A / n.pixel_A()
+        d.prediction = dataclasses.replace(p, positions=p.positions[keep], intensity=p.intensity[keep])
+        return int((~keep).sum())
 
     def _start_intensity(self):
         """``carbon``: the reference of the layer; ``ml``: what the detector predicts at the mark (its carbon

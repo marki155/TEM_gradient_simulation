@@ -820,13 +820,26 @@ class NitrogenPanel(QtWidgets.QGroupBox):
         self.patience = int_spin(200, 0, 1_000_000, 50,
                                  tip="Konvergenz: Ende, wenn der Loss so viele Schritte nicht besser wurde (0 = aus)")
         form.addRow("Schritte", row_of(self.steps, QtWidgets.QLabel("Konvergenz"), self.patience))
+        self.train_aberrations = QtWidgets.QCheckBox("Aberrationen")
+        self.train_positions = QtWidgets.QCheckBox("Positionen")
+        self.train_intensities = QtWidgets.QCheckBox("Intensitäten")
+        self.train_normalisation = QtWidgets.QCheckBox("Normierung")
+        for box, tip in ((self.train_aberrations, "alle Aberrationen der Optik"),
+                         (self.train_positions, "Positionen aller Atome (Marken und Kohlenstoffe)"),
+                         (self.train_intensities, "Intensitaeten aller Atome; aus: die Startwerte bleiben\n"
+                                                  "(ML-Vorhersage), das Histogramm zeigt dann nur diese"),
+                         (self.train_normalisation, "Skala und Untergrund des Bildes")):
+            box.setChecked(True)
+            box.setToolTip(tip)
+        form.addRow("Trainiert", row_of(self.train_aberrations, self.train_positions))
+        form.addRow("", row_of(self.train_intensities, self.train_normalisation))
         self.exponent = double_spin(1.7, 0.5, 3.0, 0.1, 2,
                                     tip="Erwartungslinien im Histogramm: (Z/6)^n, ADF etwa n = 1.7")
         form.addRow("Exponent n", self.exponent)
 
         self.start_btn = QtWidgets.QPushButton("Validierung starten")
-        self.start_btn.setToolTip("Marken setzen, ML findet die Kohlenstoffe, Training (Aberrationen, Positionen,\n"
-                                  "Intensitaeten) in den Kreisen und der Referenz, dann Auswertung und Export.")
+        self.start_btn.setToolTip("Marken setzen, ML findet die Kohlenstoffe, Training (was unter 'Trainiert'\n"
+                                  "gewaehlt ist) in den Kreisen und der Referenz, dann Auswertung und Export.")
         self.focus_btn = QtWidgets.QPushButton("Fokus aufheben")
         self.focus_btn.setToolTip("Der Loss zaehlt wieder im ganzen Bild (die Atome bleiben).")
         form.addRow(row_of(self.start_btn, self.focus_btn))
@@ -840,7 +853,11 @@ class NitrogenPanel(QtWidgets.QGroupBox):
     def options(self) -> Dict[str, Any]:
         return {"radius_A": float(self.radius.value()), "neighbour_A": float(self.neighbour.value()),
                 "reference_nm": float(self.size.value()), "max_steps": int(self.steps.value()),
-                "patience": int(self.patience.value()), "exponent": float(self.exponent.value())}
+                "patience": int(self.patience.value()), "exponent": float(self.exponent.value()),
+                "aberrations": "all" if self.train_aberrations.isChecked() else "none",
+                "positions": self.train_positions.isChecked(),
+                "intensities": self.train_intensities.isChecked(),
+                "normalisation": self.train_normalisation.isChecked()}
 
     def show_state(self, state: Dict[str, Any], pixel_A: Optional[float] = None) -> None:
         marks = int(state.get("marks") or 0)

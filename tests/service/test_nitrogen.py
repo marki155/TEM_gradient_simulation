@@ -82,3 +82,42 @@ def test_job_trains_and_writes_the_histogram(session, tmp_path):
     assert state["summary"] and arrays["nitrogen.int"].shape == (2,) and arrays["marks"].shape == (2, 2)
     with pytest.raises(NitrogenError):
         NitrogenJob(session, model=model, start="weird")
+
+
+def test_job_trains_only_what_is_chosen(session, tmp_path):
+    model = det.save_detector(str(tmp_path / "models" / "m"), det.UNet(2, 8, 2), {"scale": 6.0})
+    atoms, _ = session.detection.fitted_atoms()
+    session.nitrogen.set_points(atoms[[5, 20]])
+    job = NitrogenJob(session, model=model, threshold=0.99, radius_A=1.5, reference=[30, 64, 40, 72],
+                      max_steps=4, patience=0, neighbour_A=1.5, margin_A=0.2, export=False,
+                      aberrations="none", intensities=False)
+    job.advance()
+    positions, before = session.detection.fitted_atoms()
+    settings = session.model.settings
+    assert not settings.aberrations.enabled and not any(settings.aberration_flags.values())
+    while not job.done:
+        job.advance()
+    moved, after = session.detection.fitted_atoms()
+    assert np.array_equal(before, after) and not np.array_equal(positions, moved)
+
+
+def test_predictions_next_to_a_mark_do_not_replace_the_marked_atom(session, tmp_path, monkeypatch):
+    from temsim.service.detection import Prediction
+    model = det.save_detector(str(tmp_path / "models" / "m"), det.UNet(2, 8, 2), {"scale": 6.0})
+    atoms, _ = session.detection.fitted_atoms()
+    n = session.nitrogen
+    mark = atoms[5] + [0.0, 0.3 / n.pixel_A()]             # snaps to atom 5
+    n.set_points(np.array([mark]))
+    px = 0.8 / n.pixel_A()                                 # 0.5 .. 1 Å: the insertion would merge
+    near, far = atoms[5] + [px, 0.0], atoms[5] + [0.0, 3 * px]
+
+    def predict(self, **kwargs):
+        self.prediction = Prediction(np.array([near, far]), np.array([6.0, 6.0]), np.zeros((2, 2)), "test")
+        return {"predicted": 2}
+    monkeypatch.setattr(type(session.detection), "predict", predict)
+    job = NitrogenJob(session, model=model, radius_A=1.5, reference=[30, 64, 40, 72], max_steps=2, patience=0,
+                      export=False)
+    job.advance()
+    assert job.report["protected"] == 1 and len(session.detection.prediction.positions) == 1
+    after, _ = session.detection.fitted_atoms()
+    assert np.abs(after - atoms[5]).sum(axis=1).min() < 1e-6      # the marked atom is where it was

@@ -99,8 +99,9 @@ def write_tables(folder: str, result: Dict[str, Any], summary: Dict[str, Any]) -
 
 def draw(figure, result: Dict[str, Any], summary: Optional[Dict[str, Any]] = None,
          exponent: float = DEFAULT_EXPONENT, bins: int = 40) -> None:
-    """Two histograms on ``figure``: the calibrated ratios and the raw intensities (range: 0.5th to 99.5th
-    percentile of all values; values outside are counted in the outer bins)."""
+    """Two histograms on ``figure``: the calibrated ratios (as densities, so that groups of different size
+    compare) and the raw intensities (as counts).  Range: 0.5th to 99.5th percentile of all values; values
+    outside are counted in the outer bins."""
 
     summary = summary or summarise(result, exponent)
     figure.clear()
@@ -117,7 +118,7 @@ def draw(figure, result: Dict[str, Any], summary: Optional[Dict[str, Any]] = Non
             if len(v) == 0:
                 continue
             shown = np.clip(v / factor, edges[0], edges[-1])
-            ax.hist(shown, bins=edges, density=True, alpha=0.45 if key != "nitrogen" else 0.75,
+            ax.hist(shown, bins=edges, density=factor != 1.0, alpha=0.45 if key != "nitrogen" else 0.75,
                     color=COLOURS[key], label=f"{LABELS[key]} (n={len(v)})",
                     histtype="stepfilled", edgecolor=COLOURS[key])
         if factor != 1.0:
@@ -126,7 +127,7 @@ def draw(figure, result: Dict[str, Any], summary: Optional[Dict[str, Any]] = Non
                 ax.text(ratio, 0.98, f" {name}", transform=ax.get_xaxis_transform(), va="top", fontsize=9)
         ax.set_title(title)
         ax.set_xlabel(unit)
-        ax.set_ylabel("Dichte")
+        ax.set_ylabel("Dichte" if factor != 1.0 else "Anzahl")
     left.legend(fontsize=8, loc="upper left")
     n = summary["nitrogen"]
     text = (f"N: {n['mean']:.3f} ± {n['std']:.3f} (Median {n['median']:.3f})   " if n["mean"] is not None else "")
