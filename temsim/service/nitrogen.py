@@ -20,6 +20,8 @@ The procedure
    and can be replaced (any rectangle, e.g. the zoom of the interface).  The loss
    counts only in the union of the discs and the square (the *focus* of the
    objective); the statistics of the standardisation remain those of the whole image.
+   Atoms outside the focus keep their values: nothing holds them there, and left free
+   they drift (through those statistics) and take the scale of the intensities with them.
 2. **Marked atoms.**  At every mark an atom is placed (or an existing atom within
    0.7 Å is taken).  Marked atoms are ordinary atoms; they are only remembered.
 3. **Carbon.**  The detector (the global model) predicts the atoms in the focus;

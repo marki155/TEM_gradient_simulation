@@ -43,6 +43,33 @@ def test_reference_avoids_the_marks_and_the_focus_is_discs_plus_reference(sessio
     assert session.model.objective.focus is None
 
 
+def test_training_with_a_focus_leaves_the_atoms_outside_alone(session):
+    import torch
+    n, params = session.nitrogen, session.model.params
+    atoms, _ = session.detection.fitted_atoms()
+    n.set_points(atoms[[5]])
+    n.radius_A = 1.5
+    n.apply_focus(True)
+    layer = session.model.settings.layer(session.model.experiment.layers[0].name)
+    layer.free_positions.enabled = layer.intensities.enabled = True
+    layer.intensities.lr = 0.05
+    pos = np.round(params.positions(0).detach().cpu().numpy()).astype(int)
+    h, w = n.shape()
+    on_image = (pos[:, 0] >= 0) & (pos[:, 0] < h) & (pos[:, 1] >= 0) & (pos[:, 1] < w)
+    inside = np.zeros(len(pos), dtype=bool)
+    inside[on_image] = n.focus_mask()[pos[on_image, 0], pos[on_image, 1]]
+    assert inside.any() and (~inside).any()
+    before = {name: getattr(params.layers[0], name).detach().clone() for name in ("shifts", "intensity", "logit")}
+    for _ in range(5):
+        session.trainer.step()
+    for name, value in before.items():                               # no data outside the focus: nothing moves
+        assert torch.equal(getattr(params.layers[0], name).detach()[~inside], value[~inside]), name
+    assert not torch.equal(params.layers[0].intensity.detach()[inside], before["intensity"][inside])
+    n.apply_focus(False)                                             # without the focus every atom is free again
+    session.trainer.step()
+    assert not torch.equal(params.layers[0].intensity.detach()[~inside], before["intensity"][~inside])
+
+
 def test_place_snaps_to_atoms_and_track_follows_them(session):
     n = session.nitrogen
     atoms, _ = session.detection.fitted_atoms()

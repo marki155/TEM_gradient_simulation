@@ -819,7 +819,8 @@ class NitrogenPanel(QtWidgets.QGroupBox):
             "Die von Hand markierten Stickstoffe (.roi aus ImageJ) gelten als wahr: dort sitzt ein Atom, dessen\n"
             "Intensitaet frei optimiert wird (es darf auch C oder O herauskommen).\n"
             "Optimiert wird nur in Kreisen um die Marken und in einer C-Referenz (Bereich nur mit Kohlenstoff,\n"
-            "kalibriert den Kontrast). Kohlenstoffe findet das globale ML-Modell.\n"
+            "kalibriert den Kontrast); der Loss zaehlt nur dort, Atome ausserhalb bleiben wie sie sind.\n"
+            "Kohlenstoffe findet das globale ML-Modell.\n"
             "Ergebnis: I / <I> der C-Referenz als Histogramm, Tabellen im Ausgabeordner (nitrogen/).")
         form = QtWidgets.QFormLayout(self)
         self.roi_edit = QtWidgets.QLineEdit()

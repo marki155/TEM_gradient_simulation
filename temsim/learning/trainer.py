@@ -16,7 +16,7 @@ import torch
 from .model import Model
 from .optimiser import AdamGroups
 
-#: per-atom tensors that stay put for atoms outside the loss window
+#: per-atom tensors that stay put for atoms outside the loss window or the focus
 FROZEN_FIELDS = ("shifts", "intensity", "logit")
 
 
@@ -59,7 +59,7 @@ class Trainer:
         kept: Optional[Dict[str, object]] = {} if keep else None
         loss, data, prior = self.model.loss(kept)
         if trainable:
-            frozen = self._outside_window()
+            frozen = self._outside()
             self.optimiser.zero_grad()
             loss.backward()
             self.optimiser.step()
@@ -70,19 +70,36 @@ class Trainer:
         return StepResult(self.steps, value, data, prior, kept)
 
     @torch.no_grad()
-    def _outside_window(self) -> list:
-        """Per layer: the atoms outside the loss window and their values, so that a step leaves them alone."""
+    def _outside(self) -> list:
+        """Per layer: the atoms outside the loss window or outside the focus, and their values, so that a
+        step leaves them alone.
 
-        window = self.model.objective.window
-        if window is None:
+        Their pixels do not count, so nothing holds them.  Left free they would still move: through the
+        statistics of the standardisation (Eq. 2.1, taken over the whole reference region) and through
+        the pixels at the rim of the region, of which they see one side only.  The model outside the
+        region would be spoilt and the scale of the intensities inside would drift with it.
+        """
+
+        objective = self.model.objective
+        window, focus = objective.window, objective.focus_mask
+        if window is None and focus is None:
             return []
-        r0, r1, c0, c1 = window
         params, frozen = self.model.params, []
         for i, lp in enumerate(params.layers):
             if len(lp) == 0:
                 continue
             pos = params.positions(i)
-            out = (pos[:, 0] < r0) | (pos[:, 0] >= r1) | (pos[:, 1] < c0) | (pos[:, 1] >= c1)
+            out = torch.zeros(len(pos), dtype=torch.bool, device=pos.device)
+            if window is not None:
+                r0, r1, c0, c1 = window
+                out |= (pos[:, 0] < r0) | (pos[:, 0] >= r1) | (pos[:, 1] < c0) | (pos[:, 1] >= c1)
+            if focus is not None:
+                h, w = focus.shape
+                pixel = torch.round(pos).long()
+                inside = (pixel[:, 0] >= 0) & (pixel[:, 0] < h) & (pixel[:, 1] >= 0) & (pixel[:, 1] < w)
+                counted = torch.zeros_like(out)
+                counted[inside] = focus[pixel[inside, 0], pixel[inside, 1]]
+                out |= ~counted
             if bool(out.any()):
                 frozen.append((lp, out, {name: getattr(lp, name)[out].clone() for name in FROZEN_FIELDS}))
         return frozen

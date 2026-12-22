@@ -330,7 +330,8 @@ class Objective:
     def set_focus(self, mask: Optional[np.ndarray]) -> None:
         """Count the loss only where ``mask`` is true (any shape of region, e.g. discs around chosen atoms), or
         lift it with ``None``.  Unlike the group mask the focus does not change the statistics of the
-        standardisation (the reference mask), so that the contrast is that of the whole image."""
+        standardisation (the reference mask), so that the contrast is that of the whole image.  Atoms outside
+        the focus keep their values in training (:meth:`temsim.learning.trainer.Trainer.step`)."""
 
         if mask is None:
             self.focus, self._focus_mask = None, None
@@ -342,6 +343,12 @@ class Objective:
             raise ValueError("empty focus")
         self.focus = mask
         self._focus_mask = torch.as_tensor(mask, device=self._target.device)
+
+    @property
+    def focus_mask(self) -> Optional[torch.Tensor]:
+        """The focus as a boolean tensor on the device of the target (``None`` without a focus)."""
+
+        return self._focus_mask
 
     def _to_tensor(self, a) -> torch.Tensor:
         return torch.as_tensor(np.asarray(a, dtype=np.float32), device=self.device)
