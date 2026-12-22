@@ -353,3 +353,20 @@ def test_nitrogen_mode_loads_marks_runs_and_shows_the_histogram(window, pump, tm
     assert "N: I/I_C" in n.result_label.text() and n.histogram_btn.isEnabled() and n.focus_btn.isEnabled()
     n.focus_btn.click()
     pump(lambda: not n.focus_btn.isEnabled())
+
+
+def test_duplicate_check_lists_and_marks_the_sites(window, pump):
+    window.control.set_mode("insert")
+    assert not window.insert.duplicate_btn.isHidden() and window.insert.duplicate_label.isHidden()
+    window.insert.duplicate_spin.setValue(0.05)             # the random atoms of the test run lie close together
+    window.insert.duplicate_btn.click()
+    pump(lambda: not window.insert.duplicate_label.isHidden())
+    assert "keine doppelten Atome" in window.insert.duplicate_label.text() and not len(window.canvas.duplicate_points)
+    spot = window.canvas.frame.layers[0].pos[3]
+    window.controller.edit("add_atoms", points=[[float(spot[0]), float(spot[1])]])      # a second atom on the site
+    pump(lambda: len(window.canvas.duplicate_points) == 1)                # the check repeats itself after an edit
+    assert "1 Stellen mit zusammen 2 Atomen" in window.insert.duplicate_label.text()
+    assert np.allclose(window.canvas.duplicate_points[0], spot, atol=1e-3) and window.canvas._duplicate_artists
+    window.controller.edit("merge_close", distance_A=0.05)
+    pump(lambda: len(window.canvas.duplicate_points) == 0)
+    assert not window.canvas._duplicate_artists

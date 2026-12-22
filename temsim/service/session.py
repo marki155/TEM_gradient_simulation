@@ -455,6 +455,40 @@ class Session:
         group = group if group is not None else model.settings.active_group
         return [i for i, s in enumerate(model.experiment.layers) if group is None or s.group == group]
 
+    def duplicates(self, distance_A: float = 0.5, group: Optional[str] = None,
+                   min_occupancy: float = 0.5) -> Tuple[Dict[str, Any], np.ndarray]:
+        """Occupied atoms of one layer that lie closer than ``distance_A`` to each other (chains included).
+
+        Two atoms on one site share its intensity: each of them looks like a lighter atom, and atoms at
+        exactly the same place never separate again (same gradients, no repulsion at distance zero).
+        Returns ``(report, centres (n, 2) row/col)``; the report lists per site the atoms, their largest
+        distance and their intensities.  Nothing is changed; ``edit("merge_close")`` merges them.
+        """
+
+        model = self.require_model()
+        params = model.params
+        pixel_A = model.experiment.imaging.pixel_size_nm * 10.0
+        sites, centres = [], []
+        for i in self._layers_of(group):
+            found = params.close_pairs(i, float(distance_A) / pixel_A, float(min_occupancy))
+            if not found:
+                continue
+            with torch.no_grad():
+                positions = params.positions(i).cpu().numpy().astype(np.float64)
+                intensity = params.layers[i].intensity.detach().cpu().numpy().astype(np.float64)
+            for atoms in found:
+                xy = positions[atoms]
+                apart = np.linalg.norm(xy[:, None] - xy[None], axis=-1).max() * pixel_A
+                centre = xy.mean(axis=0)
+                centres.append(centre)
+                sites.append({"layer": model.experiment.layers[i].name, "atoms": [int(a) for a in atoms],
+                              "row": float(centre[0]), "col": float(centre[1]), "distance_A": float(apart),
+                              "intensity": [float(v) for v in intensity[atoms]],
+                              "intensity_sum": float(intensity[atoms].sum())})
+        report = {"distance_A": float(distance_A), "sites": len(sites),
+                  "atoms": int(sum(len(s["atoms"]) for s in sites)), "list": sites}
+        return report, np.asarray(centres, dtype=np.float64).reshape(-1, 2)
+
     def edit(self, name: str, **args) -> Dict[str, Any]:
         """Named edits between two steps; returns a small report.
 

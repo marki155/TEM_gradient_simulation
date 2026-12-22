@@ -98,6 +98,8 @@ class Controller(QtCore.QObject):
         self.workspace: Optional[str] = None
         self.errors: List[str] = []
         self._minima_pending = False
+        #: a result of the duplicate check is on screen (it is repeated when the atoms change)
+        self._duplicates_shown = False
         self._loss_drawn = 0.0
         self._values_asked = 0.0
         self._timer = QtCore.QTimer(self)
@@ -152,6 +154,7 @@ class Controller(QtCore.QObject):
         d.show_dev.toggled.connect(self.on_show_detections)
         d.tolerance.valueChanged.connect(lambda _=None: self.request_detections())
         self.insert.insert_detected_btn.clicked.connect(self.insert_detected)
+        self.insert.duplicate_btn.clicked.connect(lambda _=False: self.find_duplicates())
 
         n = self.nitrogen
         n.roi_btn.clicked.connect(self.choose_roi)
@@ -218,6 +221,7 @@ class Controller(QtCore.QObject):
         self.detection.set_available(bool(info.get("i_target")), self.state == "idle")
         self.request_collection()
         self.request_nitrogen()
+        self.clear_duplicates()                           # another model: the marks of the last one are void
         if experiment is None:
             return
         self.seeding.set_stem(info.get("mode") == "stem_haadf")
@@ -400,6 +404,7 @@ class Controller(QtCore.QObject):
         def done(report) -> None:
             self.notify(f"{name}: {report}")
             self.render()
+            self.refresh_duplicates()
         self.send(lambda: self.client.edit(name, **args), done)
 
     def remove_low_occupancy(self) -> None:
@@ -484,6 +489,7 @@ class Controller(QtCore.QObject):
             if self.minima.save_check.isChecked():
                 self.save(None)
             self.render()
+            self.refresh_duplicates()
 
         self.send(lambda: self.client.insert_minima(**options), done)
 
@@ -598,7 +604,36 @@ class Controller(QtCore.QObject):
             self.notify(f"{report['accepted']} von {report['candidates']} vorhergesagten Atomen eingefuegt, "
                         f"{report['atoms']} Atome")
             self.render()
+            self.refresh_duplicates()
         self.send(lambda: self.client.insert_detected(**options), done)
+
+    # ------------------------------------------------------------------ duplicate atoms
+    def find_duplicates(self, quiet: bool = False) -> None:
+        """The check of the insertion mode: sites with more than one atom are listed and ringed in the image."""
+
+        distance = float(self.insert.duplicate_spin.value())
+
+        def done(result) -> None:
+            report, points = result
+            self._duplicates_shown = True
+            self.insert.show_duplicates(report)
+            self.canvas.set_duplicates(points)
+            if not quiet:
+                self.notify(f"{report['sites']} Stellen mit doppelten Atomen ({report['atoms']} Atome, "
+                            f"d < {distance:.2f} A)" if report["sites"] else
+                            f"keine doppelten Atome (d < {distance:.2f} A)")
+        self.send(lambda: self.client.duplicates(distance), done)
+
+    def refresh_duplicates(self) -> None:
+        """After a change of the atoms: repeat the check if its result is on screen."""
+
+        if self._duplicates_shown:
+            self.find_duplicates(quiet=True)
+
+    def clear_duplicates(self) -> None:
+        self._duplicates_shown = False
+        self.insert.show_duplicates(None)
+        self.canvas.set_duplicates(None)
 
     # ------------------------------------------------------------------ nitrogen validation
     def choose_roi(self) -> None:

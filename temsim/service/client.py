@@ -332,6 +332,10 @@ class Client:
         return self.call("minima", {"threshold": threshold, "distance_px": distance_px, "layer": layer,
                                     "atom_distance": atom_distance, "verify": verify}).arrays["points"]
 
+    def duplicates(self, distance_A: float = 0.5, group: Optional[str] = None) -> Tuple[Dict[str, Any], np.ndarray]:
+        reply = self.call("duplicates", {"distance_A": distance_A, "group": group})
+        return reply.result["report"], reply.arrays["points"]
+
     def insert_minima(self, **args) -> Dict[str, Any]:
         return self.call("insert_minima", args).result["report"]
 

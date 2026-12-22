@@ -84,6 +84,8 @@ class PlotCanvas(FigureCanvasQTAgg):
         self._arrow_data = None
         self._quivers: list = []
         self._minima_artists: list = []
+        self.duplicate_points = np.zeros((0, 2))
+        self._duplicate_artists: list = []
         self._shape = None
 
         self.plan = tiles.plan(None, 1)
@@ -254,6 +256,7 @@ class PlotCanvas(FigureCanvasQTAgg):
 
         self._quivers, self._minima_artists, self._detection_artists = [], [], []
         self._nitrogen_artists = []
+        self._duplicate_artists = []
         self._window_artists = []
         self._draw_work_window()
         if self.frame is not None:
@@ -430,6 +433,7 @@ class PlotCanvas(FigureCanvasQTAgg):
         self._refresh_minima()
         self._refresh_detections()
         self._refresh_nitrogen()
+        self._refresh_duplicates()
         self._refresh_zoom_hist()
         if self.target_scatter is not None and len(self.target_scatter.get_offsets()):
             self.target_scatter.set_sizes(np.full(len(self.target_scatter.get_offsets()),
@@ -547,6 +551,27 @@ class PlotCanvas(FigureCanvasQTAgg):
         self.minima_points = np.zeros((0, 2)) if points is None else np.asarray(points, dtype=float).reshape(-1, 2)
         self.minima_verified = verified
         self._refresh_minima()
+        self.draw_idle()
+
+    def _refresh_duplicates(self) -> None:
+        """Red rings around the sites that hold more than one atom (the check of the insertion mode)."""
+
+        self._drop(self._duplicate_artists)
+        points = self.duplicate_points
+        if not len(points):
+            return
+        for key in self.overlay_keys():
+            ax = self.axes_by_key.get(key)
+            if ax is None:
+                continue
+            self._duplicate_artists.append(ax.scatter(
+                points[:, 1], points[:, 0], marker="o", facecolors="none", edgecolors="red",
+                s=max(self._marker_size(ax) * 12, 160.0), linewidths=2.0, zorder=9))
+
+    def set_duplicates(self, points: Optional[np.ndarray]) -> None:
+        self.duplicate_points = np.zeros((0, 2)) if points is None else \
+            np.asarray(points, dtype=float).reshape(-1, 2)
+        self._refresh_duplicates()
         self.draw_idle()
 
     def _refresh_detections(self) -> None:

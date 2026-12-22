@@ -392,3 +392,27 @@ def test_window_restricts_seeding_and_propeller(tmp_path):
     outside_after = [tuple(p) for p in positions if not (p[0] < 20 and p[1] < 20)]
     assert len(outside_after) == len(outside_before)
     assert np.allclose(sorted(outside_after), sorted(outside_before), atol=1e-4)
+
+
+def test_duplicates_lists_atoms_that_share_a_site(tmp_path):
+    path, _, _ = make_run(tmp_path / "run")
+    s = Session("cpu")
+    s.open_run(path)
+    d = 0.05                                               # the random atoms of the test run are 0.15 Å apart and more
+    report, points = s.duplicates(d)
+    assert report["sites"] == 0 and points.shape == (0, 2)
+    atoms, _ = s.detection.fitted_atoms()
+    px_A = s.model.experiment.imaging.pixel_size_nm * 10.0
+    with np.errstate(all="ignore"):
+        s.edit("add_atoms", points=[atoms[4], atoms[9] + [0.03 / px_A, 0.0]])   # on an atom, and 0.03 Å next to one
+    count = len(s.detection.fitted_atoms()[0])
+    report, points = s.duplicates(d)
+    assert report["sites"] == 2 and report["atoms"] == 4 and len(s.detection.fitted_atoms()[0]) == count
+    exact = min(report["list"], key=lambda site: site["distance_A"])
+    assert exact["distance_A"] == pytest.approx(0.0, abs=1e-4) and len(exact["intensity"]) == 2
+    assert exact["intensity_sum"] == pytest.approx(sum(exact["intensity"])) and exact["layer"] == "top"
+    assert np.abs(points - atoms[4]).sum(axis=1).min() < 1e-3
+    assert s.duplicates(0.01)[0]["sites"] == 1                                  # only the exact one
+    with np.errstate(all="ignore"):
+        s.edit("merge_close", distance_A=d)
+    assert s.duplicates(d)[0]["sites"] == 0

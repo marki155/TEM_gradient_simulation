@@ -639,6 +639,22 @@ class InsertPanel(QtWidgets.QGroupBox):
         found.addRow(self.insert_detected_btn)
         layout.addWidget(self.detector_box)
 
+        self.duplicate_btn = QtWidgets.QPushButton("Doppelte Atome suchen")
+        self.duplicate_btn.setToolTip(
+            "Sucht besetzte Atome der aktiven Gruppe, die naeher als der Wert rechts beieinander liegen\n"
+            "(zwei Atome auf einem Platz). Sie teilen sich die Intensitaet des Platzes: jedes sieht wie ein\n"
+            "leichteres Atom aus, und exakt deckungsgleiche Atome trennen sich im Training nie wieder.\n"
+            "Die Stellen werden im Bild rot eingekreist; geaendert wird nichts.\n"
+            "Zusammenlegen: Modus Training, 'Modell bearbeiten' -> 'Nahe Atome verschmelzen'.")
+        self.duplicate_spin = double_spin(0.5, 0.0, 5.0, 0.05, 2, prefix="d < ", suffix=" A",
+                                          tip="Atome naeher als das gelten als doppelt (Graphen: Bindung 1.42 A).")
+        self.duplicate_label = QtWidgets.QLabel("")
+        self.duplicate_label.setWordWrap(True)
+        self.duplicate_label.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        self.duplicate_label.setVisible(False)
+        layout.addWidget(row_of(self.duplicate_btn, self.duplicate_spin))
+        layout.addWidget(self.duplicate_label)
+
         self.seeding.config_changed.connect(self.config_changed.emit)
         self.method_combo.currentIndexChanged.connect(lambda _=None: self._method_changed())
         self._active = True
@@ -674,6 +690,27 @@ class InsertPanel(QtWidgets.QGroupBox):
         self.detector_box.setVisible(self.method == "detector")
         if not self._active or self.method != "minima":
             self.minima.show_check.setChecked(False)
+
+    DUPLICATE_LINES = 8
+
+    def show_duplicates(self, report: Optional[Dict[str, Any]]) -> None:
+        """The result of the check (``None``: nothing checked yet)."""
+
+        self.duplicate_label.setVisible(report is not None)
+        if report is None:
+            self.duplicate_label.setText("")
+            return
+        if not report["sites"]:
+            self.duplicate_label.setText(f"keine doppelten Atome (d < {report['distance_A']:.2f} A)")
+            return
+        lines = [f"{report['sites']} Stellen mit zusammen {report['atoms']} Atomen (d < {report['distance_A']:.2f} A):"]
+        for site in report["list"][:self.DUPLICATE_LINES]:
+            values = " + ".join(f"{v:.2f}" for v in site["intensity"])
+            lines.append(f"Zeile {site['row']:.0f}, Spalte {site['col']:.0f}: {len(site['atoms'])} Atome, "
+                         f"Abstand {site['distance_A']:.2f} A, I = {values} = {site['intensity_sum']:.2f}")
+        if report["sites"] > self.DUPLICATE_LINES:
+            lines.append(f"... und {report['sites'] - self.DUPLICATE_LINES} weitere")
+        self.duplicate_label.setText("\n".join(lines))
 
     def show_values(self, config: Dict[str, Any]) -> None:
         """Show the configuration of the core without sending anything."""

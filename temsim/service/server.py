@@ -507,6 +507,10 @@ class Server:
         points = self.session.minima(**args)
         return {"count": int(len(points))}, {"points": points}
 
+    def cmd_duplicates(self, identity, args, arrays) -> Result:
+        report, points = self.session.duplicates(**args)
+        return {"report": report}, {"points": points}
+
     def cmd_insert_minima(self, identity, args, arrays) -> Result:
         report = self.session.insert_minima(**args)
         self.clock.frame_now()

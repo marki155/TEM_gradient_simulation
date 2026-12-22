@@ -133,6 +133,7 @@ COMMANDS: Dict[str, str] = {
     "edit": "model edit between steps (remove low occupancy, merge close atoms, reset ..., see Session)",
     "minima": "candidate sites from the difference image",
     "insert_minima": "insert candidate sites that pass the seeding criteria",
+    "duplicates": "atoms closer than a distance to each other (two atoms on one site); changes nothing",
     "seeding_config": "read or patch the seeding configuration",
     "save": "write a run directory (to a directory, or to a name inside the workspace)",
     "shutdown": "end the core",
