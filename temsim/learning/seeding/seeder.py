@@ -376,6 +376,8 @@ class Seeder:
         q = int(np.argmin(d))
         if d[q] > self.relax_px or (d <= self.merge_px).sum() > 1:
             return False
+        if self.edit_inside_only and not self._all_inside([q]):
+            return False                  # the atom that would give way lies outside the region
 
         trial = self._local_trial([q], p0[None], np.array([w0]))
         if trial is None:
@@ -443,8 +445,14 @@ class Seeder:
             xy, graveyard, merged = self.propose()
             remove = graveyard
             add = np.array([xy])
+        if self.edit_inside_only and not self._all_inside(remove):
+            return False                  # the collision rule would absorb or merge an atom outside the region
         removed = len(remove) - (1 if kind == "move" else 0)
         return self._accept_or_reject(remove, add, removed, merged)
+
+    def _all_inside(self, indices) -> bool:
+        positions = self.store.positions
+        return all(self.region.inside(positions[i][0], positions[i][1], 0.0) for i in indices)
 
     def _pick_atom(self) -> Optional[int]:
         """A random atom to remove or move; with ``edit_inside_only`` one inside the region."""
