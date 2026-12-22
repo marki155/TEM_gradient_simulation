@@ -23,7 +23,8 @@ The procedure
 2. **Marked atoms.**  At every mark an atom is placed (or an existing atom within
    0.7 Å is taken).  Marked atoms are ordinary atoms; they are only remembered.
 3. **Carbon.**  The detector (the global model) predicts the atoms in the focus;
-   those that the model lacks are inserted.
+   those that the model lacks are inserted.  This step is optional (``insert=False``):
+   the validation then works with the atoms that are there, plus the marked ones.
 4. **Training.**  Aberrations, positions and intensities (by default) until the step
    limit or until the loss stops improving.
 5. **Extraction.**  The marks follow their atoms (nearest atom within 1 Å of the
@@ -367,6 +368,9 @@ class Nitrogen:
 
 #: intensities must be free enough to leave their start value within a few hundred steps
 DEFAULT_LR_INTENSITIES = 1e-2
+#: marks set by hand are some tenths of an Angstrom off; with 1e-3 px per step they do not arrive within
+#: 1500 steps (abTEM reference: 0.22 Å left, with 1e-2: 0.09 Å, as for the carbon atoms)
+DEFAULT_LR_POSITIONS = 1e-2
 START_VALUES = ("ml", "carbon")
 #: predictions closer than this to a mark are not inserted (the merge distance of the insertion) [Å]
 PROTECT_A = 1.0
@@ -385,14 +389,16 @@ class NitrogenJob(Job):
                  reference_nm: float = 2.0, model: str = "", threshold: float = 0.3, min_distance_A: float = 0.8,
                  tolerance_A: float = 0.5, check_loss: bool = False, start: str = "ml", max_steps: int = 1500,
                  patience: int = 200, rel_tol: float = 1e-4, neighbour_A: float = 3.0, margin_A: float = 1.5,
-                 exponent: float = results.DEFAULT_EXPONENT, export: bool = True, **train):
+                 exponent: float = results.DEFAULT_EXPONENT, export: bool = True, insert: bool = True,
+                 **train):
         super().__init__(session)
         unknown = sorted(set(train) - set(TRAIN_KEYS))
         if unknown:
             raise NitrogenError(f"unknown options {unknown}")
         if start not in START_VALUES:
             raise NitrogenError(f"start must be one of {sorted(START_VALUES)}")
-        if session.alt_target is None:
+        self.insert = bool(insert)
+        if self.insert and session.alt_target is None:
             raise NitrogenError("the detector needs the second target (i_target.tif, or the raw image next to "
                                 "a GAUSS_ target)")
         n = session.nitrogen
@@ -407,7 +413,8 @@ class NitrogenJob(Job):
         self.detector = {"model": model, "threshold": float(threshold), "min_distance_A": float(min_distance_A),
                          "tolerance_A": float(tolerance_A), "check_loss": bool(check_loss)}
         self.start = start
-        self.train = {"aberrations": "all", "lr_intensities": DEFAULT_LR_INTENSITIES, **train}
+        self.train = {"aberrations": "all", "lr_intensities": DEFAULT_LR_INTENSITIES,
+                      "lr_positions": DEFAULT_LR_POSITIONS, **train}
         self.steps = (int(max_steps), int(patience), float(rel_tol))
         self.options = {"neighbour_A": float(neighbour_A), "margin_A": float(margin_A), "exponent": float(exponent)}
         self.export_files = bool(export)
@@ -423,6 +430,16 @@ class NitrogenJob(Job):
         s, n, o = self.session, self.session.nitrogen, self.detector
         started = time.monotonic()
         d = s.detection
+        if not self.insert:                               # only the marks; the carbon atoms are those present
+            d.prediction = None
+            self.report["marks"] = n.place()
+            self.report["protected"] = 0
+            n.track()
+            self.report["detector"] = {"model": "", "predicted": 0, "inserted": 0}
+            release(s, **self.train)
+            self.training = ConvergingTraining(s, *self.steps)
+            self.report["setup_s"] = round(time.monotonic() - started, 1)
+            return
         try:
             path = det.resolve_model(o["model"])
         except FileNotFoundError as exc:

@@ -70,6 +70,7 @@ STEP_TYPES: Dict[str, Dict[str, Any]] = {
         ("repulsion_A", "Abstoßung ab (Å)", "float", 1.42, (0.0, 10.0, 0.05, 2)),
     ]},
     "nitrogen": {"label": "Stickstoff-Validierung", "params": [
+        ("insert", "Kohlenstoffe per ML einfügen", "bool", True, None),
         ("model", "ML-Modell", "model", "", "leer: das neueste globale Modell"),
         ("threshold", "ML-Schwelle", "float", 0.3, (0.0, 1.0, 0.05, 2)),
         ("radius_A", "Radius um N (Å)", "float", 5.0, (1.0, 30.0, 0.5, 1)),
@@ -81,7 +82,7 @@ STEP_TYPES: Dict[str, Dict[str, Any]] = {
         ("positions", "Positionen", "bool", True, None),
         ("intensities", "Intensitäten", "bool", True, None),
         ("normalisation", "Normierung", "bool", True, None),
-        ("lr_positions", "LR Positionen", "float", 1e-3, (0.0, 1.0, 1e-4, 6)),
+        ("lr_positions", "LR Positionen", "float", 1e-2, (0.0, 1.0, 1e-4, 6)),
         ("lr_intensities", "LR Intensitäten", "float", 1e-2, (0.0, 1.0, 1e-3, 5)),
         ("exponent", "Exponent n für (Z/6)^n", "float", 1.7, (0.5, 3.0, 0.1, 2)),
     ]},
@@ -253,7 +254,8 @@ def check_job(job: Dict[str, Any]) -> List[str]:
     names = [e["name"] for e in job.get("inputs", [])]
     if len(set(names)) != len(names):
         problems.append("Eingaben haben doppelte Namen")
-    needs_second = any(s["kind"] in ("ml", "nitrogen") for s in job.get("pipeline", []))
+    needs_second = any(s["kind"] == "ml" or (s["kind"] == "nitrogen" and s.get("params", {}).get("insert", True))
+                       for s in job.get("pipeline", []))
     needs_roi = any(s["kind"] == "nitrogen" for s in job.get("pipeline", []))
     for e in job.get("inputs", []):
         if not os.path.exists(e["target"]):

@@ -121,3 +121,19 @@ def test_predictions_next_to_a_mark_do_not_replace_the_marked_atom(session, tmp_
     assert job.report["protected"] == 1 and len(session.detection.prediction.positions) == 1
     after, _ = session.detection.fitted_atoms()
     assert np.abs(after - atoms[5]).sum(axis=1).min() < 1e-6      # the marked atom is where it was
+
+
+def test_job_without_insertion_keeps_the_atoms_and_needs_no_detector(session):
+    atoms, _ = session.detection.fitted_atoms()
+    n = session.nitrogen
+    n.set_points(np.array([atoms[5], [2.0, 3.0]]))         # one mark on an atom, one where none is
+    session.alt_target = None                              # no second target: only the detector needs it
+    job = NitrogenJob(session, radius_A=1.5, reference=[30, 64, 40, 72], max_steps=2, patience=0, export=False,
+                      insert=False)
+    job.advance()
+    after, _ = session.detection.fitted_atoms()
+    assert len(after) == len(atoms) + 1 and job.report["marks"] == {"marks": 2, "added": 1, "taken": 1}
+    assert job.report["detector"]["inserted"] == 0
+    while not job.done:
+        job.advance()
+    assert job.report["summary"]["nitrogen"]["count"] == 2

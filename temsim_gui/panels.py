@@ -833,6 +833,13 @@ class NitrogenPanel(QtWidgets.QGroupBox):
             box.setToolTip(tip)
         form.addRow("Trainiert", row_of(self.train_aberrations, self.train_positions))
         form.addRow("", row_of(self.train_intensities, self.train_normalisation))
+        self.insert_atoms = QtWidgets.QCheckBox("Kohlenstoffe per ML einfügen")
+        self.insert_atoms.setChecked(True)
+        self.insert_atoms.setToolTip("An: das globale ML-Modell sagt die Atome in den Kreisen und der Referenz\n"
+                                     "vorher, fehlende werden eingefuegt.\n"
+                                     "Aus: es wird nichts eingefuegt ausser einem Atom an jeder Marke, an der noch\n"
+                                     "keines sitzt (Start als Kohlenstoff); die uebrigen Atome muessen schon da sein.")
+        form.addRow("Beim Start", self.insert_atoms)
         self.exponent = double_spin(1.7, 0.5, 3.0, 0.1, 2,
                                     tip="Erwartungslinien im Histogramm: (Z/6)^n, ADF etwa n = 1.7")
         form.addRow("Exponent n", self.exponent)
@@ -857,7 +864,8 @@ class NitrogenPanel(QtWidgets.QGroupBox):
                 "aberrations": "all" if self.train_aberrations.isChecked() else "none",
                 "positions": self.train_positions.isChecked(),
                 "intensities": self.train_intensities.isChecked(),
-                "normalisation": self.train_normalisation.isChecked()}
+                "normalisation": self.train_normalisation.isChecked(),
+                "insert": self.insert_atoms.isChecked()}
 
     def show_state(self, state: Dict[str, Any], pixel_A: Optional[float] = None) -> None:
         marks = int(state.get("marks") or 0)

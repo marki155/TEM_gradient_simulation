@@ -77,3 +77,28 @@ def find_roi(folder: str) -> str:
         if hits:
             return os.path.join(folder, hits[0])
     return ""
+
+
+def build_points(points: np.ndarray) -> bytes:
+    """A multi-point selection with sub-pixel coordinates, as ImageJ writes it (``points``: row, column)."""
+
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
+    ys, xs = points[:, 0], points[:, 1]
+    n = len(points)
+    left, top = (int(xs.min()), int(ys.min())) if n else (0, 0)
+    right, bottom = (int(xs.max()) + 1, int(ys.max()) + 1) if n else (0, 0)
+    header = bytearray(64)
+    header[0:4] = b"Iout"
+    struct.pack_into(">h", header, 4, 228)
+    header[6] = POINT
+    struct.pack_into(">hhhhH", header, 8, top, left, bottom, right, n)
+    struct.pack_into(">h", header, 50, SUB_PIXEL)
+    body = struct.pack(f">{n}h", *[int(x) - left for x in xs]) + struct.pack(f">{n}h", *[int(y) - top for y in ys])
+    body += struct.pack(f">{n}f", *xs) + struct.pack(f">{n}f", *ys)
+    return bytes(header) + body
+
+
+def write_points(path: str, points: np.ndarray) -> str:
+    with open(path, "wb") as f:
+        f.write(build_points(points))
+    return path
