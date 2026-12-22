@@ -163,7 +163,7 @@ class Controller(QtCore.QObject):
         n.zoom_btn.clicked.connect(self.nitrogen_reference_from_zoom)
         n.start_btn.clicked.connect(self.start_nitrogen)
         n.focus_btn.clicked.connect(lambda: self.send(lambda: self.client.nitrogen_focus(False), self.on_nitrogen))
-        n.histogram_btn.clicked.connect(self.show_histogram)
+        n.histogram_btn.clicked.connect(lambda _checked=False: self.show_histogram())
         n.show_marks.toggled.connect(self.on_show_nitrogen)
 
         m = self.minima
@@ -698,8 +698,10 @@ class Controller(QtCore.QObject):
         self.canvas.set_nitrogen(self.canvas.nitrogen_marks, self.canvas.nitrogen_reference)
 
     def show_histogram(self, result=None) -> None:
+        """The histogram of ``result`` (state, arrays); without one, of the last result the core sent."""
+
         from .nitrogen_dialog import HistogramDialog, result_from_arrays
-        state, arrays = result if result is not None else getattr(self, "_nitrogen_result", ({}, {}))
+        state, arrays = result if isinstance(result, tuple) else self._nitrogen_result
         data = result_from_arrays(arrays)
         if data is None or not state.get("summary"):
             self.notify("Noch kein Ergebnis der Stickstoff-Validierung")

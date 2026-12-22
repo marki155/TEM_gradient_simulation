@@ -351,6 +351,10 @@ def test_nitrogen_mode_loads_marks_runs_and_shows_the_histogram(window, pump, tm
     n.start_btn.click()
     pump(lambda: c._histogram is not None and c._histogram.isVisible(), timeout=120)
     assert "N: I/I_C" in n.result_label.text() and n.histogram_btn.isEnabled() and n.focus_btn.isEnabled()
+    c._histogram.close()                                           # the button shows the result again
+    assert not c._histogram.isVisible()
+    n.histogram_btn.click()
+    assert c._histogram.isVisible()
     n.focus_btn.click()
     pump(lambda: not n.focus_btn.isEnabled())
 
